@@ -55,4 +55,4 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: kikya-messenger-android
-          path: target/android/apk/release/KikyaMessenger.apk
+          path: target/release/apk/KikyaMessenger.apk
