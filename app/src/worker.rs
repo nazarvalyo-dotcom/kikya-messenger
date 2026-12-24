@@ -1,11 +1,19 @@
 //! Background thread: all network and media work, so the UI never blocks.
-use crate::{call, Bubble, Contact, MainWindow};
+use crate::{call, media, notes, Bubble, Contact, MainWindow, PackItem, StickerItem};
+use crate::media::RawImage;
 use chrono::{DateTime, Local, Utc};
-use kikya_core::{data_dir, realtime, Client, Config, Message, Profile, Result};
+use image::RgbaImage;
+use kikya_core::{data_dir, realtime, Client, Config, Message, Profile, Result, Sticker, StickerPack};
+use serde_json::json;
 use slint::{ModelRc, SharedString, VecModel, Weak};
 use std::{
+    collections::HashMap,
     fs,
-    sync::{mpsc::{channel, Sender}, Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, AtomicU32, Ordering},
+        mpsc::{channel, Sender},
+        Arc, Mutex,
+    },
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -27,6 +35,41 @@ pub enum Cmd {
     CallSetSource(i32),
     CallRefresh,
     CallEvent(call::Event),
+    PickPhoto,
+    RecordStart,
+    RecordStop,
+    RecordCancel,
+    RecordReady(Result<notes::Recording>),
+    PlayNote(i64),
+    StopNote,
+    NoteDone { id: i64, error: Option<String> },
+    StickerPanel(bool),
+    SendSticker(i64),
+    StoreOpen,
+    OpenPack(i64),
+    TogglePublish(i64),
+    DeletePack(i64),
+    InstallPack(i64),
+    UninstallPack(i64),
+    CreatePack(String, String),
+    DeleteSticker(i64),
+    EditorOpen(i64),
+    EditorPick,
+    EditorPreview { bg: f32, zoom: f32, outline: f32, circle: bool },
+    EditorSave(String),
+    EditorClose,
+    MediaReady { url: String, image: Option<RawImage> },
+}
+
+struct EditorState {
+    pack_id: i64,
+    source: Option<RgbaImage>,
+    params: media::StickerParams,
+}
+
+struct RecorderState {
+    stop: Arc<AtomicBool>,
+    join: Option<thread::JoinHandle<()>>,
 }
 
 #[derive(Default)]
@@ -34,6 +77,37 @@ struct State {
     contacts: Vec<Profile>,
     messages: Vec<Message>,
     open: String,
+    cache: HashMap<String, Option<RawImage>>,
+    authors: HashMap<String, String>,
+    store_packs: Vec<StickerPack>,
+    my_packs: Vec<StickerPack>,
+    installed: Vec<i64>,
+    stickers: HashMap<i64, Vec<Sticker>>,
+    selected_pack: i64,
+    packs_loaded: bool,
+    editor: Option<EditorState>,
+    recording: Option<RecorderState>,
+    record_peer: String,
+    record_cancelled: bool,
+    note_player: Option<(i64, Arc<AtomicBool>)>,
+}
+
+#[derive(Clone)]
+struct Live {
+    record: call::video::SharedFrame,
+    note: call::video::SharedFrame,
+    note_progress: Arc<AtomicU32>,
+}
+
+#[derive(Clone)]
+struct Ctx {
+    ui: Weak<MainWindow>,
+    own: Sender<Cmd>,
+    live: Live,
+}
+
+fn ui_call(ctx: &Ctx, f: impl FnOnce(MainWindow) + Send + 'static) {
+    let _ = ctx.ui.upgrade_in_event_loop(f);
 }
 
 fn saved_config() -> Option<Config> {
@@ -59,6 +133,12 @@ fn call_id() -> String {
 pub fn start(ui: Weak<MainWindow>) -> Sender<Cmd> {
     let (tx, rx) = channel();
     let own = tx.clone();
+    let live = Live {
+        record: call::video::SharedFrame::default(),
+        note: call::video::SharedFrame::default(),
+        note_progress: Arc::new(AtomicU32::new(0)),
+    };
+    let ctx = Ctx { ui: ui.clone(), own: own.clone(), live: live.clone() };
     thread::spawn(move || {
         let token = Arc::new(Mutex::new(String::new()));
         let mut client: Option<Client> = None;
@@ -66,17 +146,26 @@ pub fn start(ui: Weak<MainWindow>) -> Sender<Cmd> {
         let mut calls = call::Manager::new(ui.clone(), own.clone());
         calls.refresh();
 
-        // Delivers live camera/screen preview and remote video to Slint at ~16 fps.
+        // Delivers live call video, recorder preview, note playback frames and progress to Slint.
         {
             let frame_ui = ui.clone();
             let local = calls.local_frame.clone();
             let remote = calls.remote_frame.clone();
+            let record = live.record.clone();
+            let note = live.note.clone();
+            let progress = live.note_progress.clone();
             thread::spawn(move || {
-                let (mut seen_l, mut seen_r) = (0u64, 0u64);
+                let (mut seen_l, mut seen_r, mut seen_rec, mut seen_note) = (0u64, 0u64, 0u64, 0u64);
+                let mut last_progress = u32::MAX;
                 loop {
                     let l = local.latest(&mut seen_l);
                     let r = remote.latest(&mut seen_r);
-                    if l.is_some() || r.is_some() {
+                    let rec = record.latest(&mut seen_rec);
+                    let n = note.latest(&mut seen_note);
+                    let p = progress.load(Ordering::Relaxed);
+                    let p_changed = p != last_progress;
+                    last_progress = p;
+                    if l.is_some() || r.is_some() || rec.is_some() || n.is_some() || p_changed {
                         let _ = frame_ui.upgrade_in_event_loop(move |ui| {
                             if let Some((w, h, rgba)) = l {
                                 let has = w > 0 && h > 0 && !rgba.is_empty();
@@ -88,9 +177,23 @@ pub fn start(ui: Weak<MainWindow>) -> Sender<Cmd> {
                                 ui.set_has_remote_video(has);
                                 ui.set_remote_video(if has { make_image(w, h, rgba) } else { slint::Image::default() });
                             }
+                            if let Some((w, h, rgba)) = rec {
+                                let has = w > 0 && h > 0 && !rgba.is_empty();
+                                ui.set_has_record_video(has);
+                                ui.set_record_video(if has { make_image(w, h, rgba) } else { slint::Image::default() });
+                            }
+                            if let Some((w, h, rgba)) = n {
+                                let has = w > 0 && h > 0 && !rgba.is_empty();
+                                if has {
+                                    ui.set_note_video(make_image(w, h, rgba));
+                                }
+                            }
+                            if p_changed {
+                                ui.set_note_progress(p as f32 / 1000.0);
+                            }
                         });
                     }
-                    thread::sleep(Duration::from_millis(60));
+                    thread::sleep(Duration::from_millis(50));
                 }
             });
         }
@@ -112,11 +215,14 @@ pub fn start(ui: Weak<MainWindow>) -> Sender<Cmd> {
             client = Some(c);
             let _ = own.send(Cmd::Sync);
         }
-        show(&ui, client.as_ref(), &state);
+        show(&ui, client.as_ref(), &mut state, &own);
 
         for cmd in rx {
-            let background = matches!(cmd, Cmd::Sync);
-            let _ = ui.upgrade_in_event_loop(move |ui| ui.set_busy(!background));
+            let is_media = matches!(&cmd, Cmd::MediaReady { .. });
+            let background = is_media || matches!(&cmd, Cmd::Sync);
+            if !is_media {
+                let _ = ui.upgrade_in_event_loop(move |ui| ui.set_busy(!background));
+            }
             let result = match cmd {
                 Cmd::Setup(url, key) => {
                     let c = connect(Config { url, key });
@@ -128,14 +234,20 @@ pub fn start(ui: Weak<MainWindow>) -> Sender<Cmd> {
                     saved
                 }
                 cmd => match client.as_mut() {
-                    Some(c) => handle(c, &mut state, &mut calls, &mut incoming, &mut last_signal, cmd),
-                    None => Ok(()),
+                    Some(c) => handle(c, &mut state, &mut calls, &mut incoming, &mut last_signal, &ctx, cmd),
+                    None => match cmd {
+                        Cmd::MediaReady { url, image } => {
+                            state.cache.insert(url, image);
+                            Ok(())
+                        }
+                        _ => Ok(()),
+                    },
                 },
             };
             if let (Some(c), Ok(mut t)) = (&client, token.lock()) {
                 t.clone_from(&c.token);
             }
-            show(&ui, client.as_ref(), &state);
+            show(&ui, client.as_ref(), &mut state, &own);
             // A background sync must not erase the error of the user's last action.
             if !background || result.is_err() {
                 let error = SharedString::from(result.err().unwrap_or_default());
@@ -182,14 +294,124 @@ fn save_config(config: &Config) -> Result<()> {
     fs::write(data_dir().join("config.json"), json).map_err(|e| e.to_string())
 }
 
+fn ensure_image(
+    cache: &mut HashMap<String, Option<RawImage>>, config: &Config, url: &str,
+    max_side: u32, tx: &Sender<Cmd>,
+) {
+    if url.is_empty() || cache.contains_key(url) {
+        return;
+    }
+    cache.insert(url.to_owned(), None);
+    let url_owned = url.to_owned();
+    let config = config.clone();
+    let tx = tx.clone();
+    thread::spawn(move || {
+        let image = kikya_core::fetch(&config, &url_owned)
+            .ok()
+            .and_then(|bytes| media::decode_raw(&bytes, max_side));
+        let _ = tx.send(Cmd::MediaReady { url: url_owned, image });
+    });
+}
+
+fn stop_note(state: &mut State, ctx: &Ctx) {
+    if let Some((_, stop)) = state.note_player.take() {
+        stop.store(true, Ordering::Relaxed);
+    }
+    ctx.live.note_progress.store(0, Ordering::Relaxed);
+    ui_call(ctx, |ui| {
+        ui.set_note_playing(0);
+        ui.set_note_progress(0.0);
+        ui.set_note_video(slint::Image::default());
+    });
+}
+
+fn refresh_packs(client: &mut Client, state: &mut State, ctx: &Ctx) -> Result<()> {
+    if client.me.is_none() {
+        return Ok(());
+    }
+    state.my_packs = client.my_packs().unwrap_or_default();
+    state.store_packs = client.store_packs().unwrap_or_default();
+    state.installed = client.installed_packs().unwrap_or_default();
+
+    let mut owners: Vec<String> = state.store_packs.iter().map(|p| p.owner.clone()).collect();
+    owners.sort();
+    owners.dedup();
+    let missing: Vec<String> = owners.into_iter().filter(|id| !state.authors.contains_key(id)).collect();
+    if !missing.is_empty() {
+        if let Ok(list) = client.profiles_by_ids(&missing) {
+            for p in list {
+                state.authors.insert(p.id, p.username);
+            }
+        }
+    }
+
+    let covers: Vec<String> = state
+        .my_packs
+        .iter()
+        .chain(state.store_packs.iter())
+        .filter_map(|p| p.cover_url.clone())
+        .collect();
+    let cfg = client.config.clone();
+    for url in covers {
+        ensure_image(&mut state.cache, &cfg, &url, 160, &ctx.own);
+    }
+
+    let own: Vec<i64> = state.my_packs.iter().map(|p| p.id).collect();
+    let mut wanted: Vec<i64> = own;
+    for id in &state.installed {
+        if !wanted.contains(id) {
+            wanted.push(*id);
+        }
+    }
+    if !wanted.is_empty() {
+        let rows = client.stickers_for_packs(&wanted).unwrap_or_default();
+        let mut map: HashMap<i64, Vec<Sticker>> = HashMap::new();
+        for s in rows {
+            map.entry(s.pack_id).or_default().push(s);
+        }
+        for id in &wanted {
+            state.stickers.insert(*id, map.remove(id).unwrap_or_default());
+        }
+    }
+    let sticker_urls: Vec<String> = wanted
+        .iter()
+        .filter_map(|id| state.stickers.get(id))
+        .flatten()
+        .map(|s| s.image_url.clone())
+        .collect();
+    for url in sticker_urls {
+        ensure_image(&mut state.cache, &cfg, &url, 160, &ctx.own);
+    }
+    if let Some(list) = state.stickers.get(&state.selected_pack) {
+        let urls: Vec<String> = list.iter().map(|s| s.image_url.clone()).collect();
+        for url in urls {
+            ensure_image(&mut state.cache, &cfg, &url, 160, &ctx.own);
+        }
+    }
+    let known = |state: &State, id: i64| {
+        state.my_packs.iter().any(|p| p.id == id) || state.store_packs.iter().any(|p| p.id == id)
+    };
+    if !known(state, state.selected_pack) {
+        state.selected_pack = state
+            .my_packs
+            .first()
+            .map(|p| p.id)
+            .or_else(|| state.store_packs.first().map(|p| p.id))
+            .unwrap_or(0);
+    }
+    state.packs_loaded = true;
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn handle(
     client: &mut Client, state: &mut State, calls: &mut call::Manager,
-    incoming: &mut Option<(String, String)>, last_signal: &mut i64, cmd: Cmd,
+    incoming: &mut Option<(String, String)>, last_signal: &mut i64, ctx: &Ctx, cmd: Cmd,
 ) -> Result<()> {
     match cmd {
         Cmd::Auth { register, email, password, username } => {
             calls.hangup();
+            stop_note(state, ctx);
             if register {
                 client.sign_up(&email, &password, &username)?;
             } else {
@@ -198,7 +420,9 @@ fn handle(
             *last_signal = -1;
             *state = State::default();
             calls.refresh();
-            sync(client, state)
+            sync(client, state)?;
+            refresh_packs(client, state, ctx)?;
+            Ok(())
         }
         Cmd::Add(name) => {
             let found = client.find_user(&name)?;
@@ -224,10 +448,17 @@ fn handle(
                 *last_signal = client.latest_signal_id().unwrap_or(0);
             }
             sync(client, state)?;
+            if !state.packs_loaded {
+                refresh_packs(client, state, ctx)?;
+            }
             poll_signals(client, calls, incoming, last_signal)
         }
         Cmd::SignOut => {
             calls.hangup();
+            stop_note(state, ctx);
+            if let Some(rec) = state.recording.take() {
+                rec.stop.store(true, Ordering::Relaxed);
+            }
             client.sign_out();
             *last_signal = -1;
             *state = State::default();
@@ -243,8 +474,7 @@ fn handle(
             let cid = call_id();
             let name = state.contacts.iter().find(|c| c.id == state.open)
                 .map(|c| c.username.clone()).unwrap_or_default();
-            let ui = calls.ui().clone();
-            let _ = ui.upgrade_in_event_loop(move |ui| ui.set_call_peer(name.into()));
+            ui_call(ctx, move |ui| ui.set_call_peer(name.into()));
             calls.invite(state.open.clone(), cid, with_video);
             Ok(())
         }
@@ -285,15 +515,13 @@ fn handle(
                     let name = state.contacts.iter().find(|c| c.id == from)
                         .map(|c| c.username.clone())
                         .unwrap_or_else(|| from.chars().take(8).collect());
-                    let ui = calls.ui().clone();
-                    let _ = ui.upgrade_in_event_loop(move |ui| {
+                    ui_call(ctx, move |ui| {
                         ui.set_call_peer(name.into());
                         ui.set_call_status("Incoming call".into());
                     });
                 }
                 call::Event::Status(status) => {
-                    let ui = calls.ui().clone();
-                    let _ = ui.upgrade_in_event_loop(move |ui| ui.set_call_status(status.into()));
+                    ui_call(ctx, move |ui| ui.set_call_status(status.into()));
                 }
                 call::Event::Ended => {
                     *incoming = None;
@@ -304,6 +532,320 @@ fn handle(
                     return Err(msg);
                 }
             }
+            Ok(())
+        }
+        Cmd::PickPhoto => {
+            #[cfg(target_os = "android")]
+            return Err("Photo picking is not available on Android yet".into());
+            #[cfg(not(target_os = "android"))]
+            {
+                if state.open.is_empty() {
+                    return Err("Select a chat first".into());
+                }
+                let Some(path) = media::pick_image_file() else { return Ok(()); };
+                let bytes = fs::read(&path).map_err(|e| e.to_string())?;
+                let prepared = media::prepare_photo(&bytes)?;
+                let me = client.me.as_ref().map(|p| p.id.clone()).ok_or("Please sign in")?;
+                let url = client.upload(&format!("photos/{me}/{}.jpg", call_id()), &prepared.bytes, "image/jpeg")?;
+                client.send_media(&state.open, "photo", "", &url, json!({"w": prepared.width, "h": prepared.height}))?;
+                sync(client, state)
+            }
+        }
+        Cmd::RecordStart => {
+            if state.open.is_empty() {
+                return Err("Select a chat first".into());
+            }
+            if state.recording.is_some() {
+                return Ok(());
+            }
+            let stop = Arc::new(AtomicBool::new(false));
+            let stop_thread = stop.clone();
+            let preview = ctx.live.record.clone();
+            let tx = ctx.own.clone();
+            let join = thread::spawn(move || {
+                let result = notes::record(stop_thread, preview);
+                let _ = tx.send(Cmd::RecordReady(result));
+            });
+            state.recording = Some(RecorderState { stop, join: Some(join) });
+            state.record_peer = state.open.clone();
+            state.record_cancelled = false;
+            ui_call(ctx, |ui| {
+                ui.set_record_open(true);
+                ui.set_has_record_video(false);
+                ui.set_record_video(slint::Image::default());
+            });
+            Ok(())
+        }
+        Cmd::RecordStop => {
+            if let Some(rec) = &state.recording {
+                rec.stop.store(true, Ordering::Relaxed);
+            }
+            Ok(())
+        }
+        Cmd::RecordCancel => {
+            state.record_cancelled = true;
+            if let Some(rec) = &state.recording {
+                rec.stop.store(true, Ordering::Relaxed);
+            }
+            ui_call(ctx, |ui| {
+                ui.set_record_open(false);
+                ui.set_has_record_video(false);
+            });
+            Ok(())
+        }
+        Cmd::RecordReady(res) => {
+            let join = state.recording.take().and_then(|mut r| r.join.take());
+            if let Some(j) = join {
+                let _ = j.join();
+            }
+            ui_call(ctx, |ui| {
+                ui.set_record_open(false);
+                ui.set_has_record_video(false);
+                ui.set_record_video(slint::Image::default());
+            });
+            let cancelled = std::mem::replace(&mut state.record_cancelled, false);
+            match res {
+                Ok(rec) if !cancelled && !state.record_peer.is_empty() => {
+                    let me = client.me.as_ref().map(|p| p.id.clone()).ok_or("Please sign in")?;
+                    let id = call_id();
+                    let thumb_url = if rec.thumb_jpeg.is_empty() {
+                        String::new()
+                    } else {
+                        client.upload(&format!("notes/{me}/{id}_thumb.jpg"), &rec.thumb_jpeg, "image/jpeg")?
+                    };
+                    let url = client.upload(&format!("notes/{me}/{id}.kykv"), &rec.bytes, "application/octet-stream")?;
+                    let mut meta = json!({"w": rec.width, "h": rec.height, "dur_ms": rec.duration_ms});
+                    if !thumb_url.is_empty() {
+                        meta["thumb"] = json!(thumb_url);
+                    }
+                    let peer = std::mem::take(&mut state.record_peer);
+                    client.send_media(&peer, "video_note", "", &url, meta)?;
+                    sync(client, state)
+                }
+                Ok(_) => Ok(()),
+                Err(e) => Err(e),
+            }
+        }
+        Cmd::PlayNote(id) => {
+            stop_note(state, ctx);
+            let Some(msg) = state.messages.iter().find(|m| m.id == id) else { return Ok(()); };
+            if msg.kind != "video_note" {
+                return Ok(());
+            }
+            let Some(url) = msg.media_url.clone() else { return Err("Video note has no media".into()); };
+            let stop = Arc::new(AtomicBool::new(false));
+            state.note_player = Some((id, stop.clone()));
+            ctx.live.note_progress.store(0, Ordering::Relaxed);
+            let config = client.config.clone();
+            let frame = ctx.live.note.clone();
+            let progress = ctx.live.note_progress.clone();
+            let tx = ctx.own.clone();
+            ui_call(ctx, move |ui| {
+                ui.set_note_playing(id as i32);
+                ui.set_note_progress(0.0);
+            });
+            thread::spawn(move || {
+                let error = match kikya_core::fetch(&config, &url) {
+                    Ok(bytes) => notes::play(&bytes, stop, frame, progress).err(),
+                    Err(e) => Some(e),
+                };
+                let _ = tx.send(Cmd::NoteDone { id, error });
+            });
+            Ok(())
+        }
+        Cmd::StopNote => {
+            stop_note(state, ctx);
+            Ok(())
+        }
+        Cmd::NoteDone { id, error } => {
+            let current = state.note_player.as_ref().map(|(i, _)| *i);
+            if current == Some(id) {
+                state.note_player = None;
+            }
+            let playing_now = current.unwrap_or(0) as i32;
+            let still_current = current == Some(id);
+            ui_call(ctx, move |ui| {
+                if still_current {
+                    ui.set_note_playing(playing_now);
+                    ui.set_note_progress(0.0);
+                    ui.set_note_video(slint::Image::default());
+                }
+            });
+            if let Some(e) = error {
+                return Err(e);
+            }
+            Ok(())
+        }
+        Cmd::StickerPanel(open) => {
+            if open {
+                refresh_packs(client, state, ctx)?;
+            }
+            Ok(())
+        }
+        Cmd::SendSticker(id) => {
+            if state.open.is_empty() {
+                return Err("Select a chat first".into());
+            }
+            let Some(st) = state.stickers.values().flatten().find(|s| s.id == id).cloned() else {
+                return Err("Sticker is no longer available".into());
+            };
+            client.send_media(&state.open, "sticker", &st.emoji, &st.image_url, json!({"pack": st.pack_id}))?;
+            sync(client, state)
+        }
+        Cmd::StoreOpen => refresh_packs(client, state, ctx),
+        Cmd::OpenPack(id) => {
+            let rows = client.pack_stickers(id)?;
+            let cfg = client.config.clone();
+            for s in &rows {
+                ensure_image(&mut state.cache, &cfg, &s.image_url, 160, &ctx.own);
+            }
+            state.stickers.insert(id, rows);
+            state.selected_pack = id;
+            Ok(())
+        }
+        Cmd::TogglePublish(id) => {
+            let Some(pack) = state.my_packs.iter().find(|p| p.id == id) else {
+                return Err("Pack not found".into());
+            };
+            let new_state = !pack.published;
+            if new_state {
+                let count = state.stickers.get(&id).map_or(0, Vec::len);
+                if count == 0 {
+                    return Err("Add at least one sticker before publishing".into());
+                }
+            }
+            client.update_pack(id, None, None, None, Some(new_state))?;
+            refresh_packs(client, state, ctx)
+        }
+        Cmd::DeletePack(id) => {
+            client.delete_pack(id)?;
+            if state.selected_pack == id {
+                state.selected_pack = 0;
+            }
+            state.stickers.remove(&id);
+            refresh_packs(client, state, ctx)
+        }
+        Cmd::InstallPack(id) => {
+            client.install_pack(id)?;
+            refresh_packs(client, state, ctx)
+        }
+        Cmd::UninstallPack(id) => {
+            client.uninstall_pack(id)?;
+            refresh_packs(client, state, ctx)
+        }
+        Cmd::CreatePack(title, description) => {
+            let id = client.create_pack(&title, &description)?;
+            refresh_packs(client, state, ctx)?;
+            state.selected_pack = id;
+            state.stickers.insert(id, Vec::new());
+            Ok(())
+        }
+        Cmd::DeleteSticker(id) => {
+            let pack = state.stickers.iter().find_map(|(pack, list)| {
+                list.iter().any(|s| s.id == id).then_some(*pack)
+            });
+            client.delete_sticker(id)?;
+            if let Some(pack) = pack {
+                let rows = client.pack_stickers(pack)?;
+                state.stickers.insert(pack, rows);
+            }
+            refresh_packs(client, state, ctx)
+        }
+        Cmd::EditorOpen(pack_id) => {
+            if !state.my_packs.iter().any(|p| p.id == pack_id) {
+                return Err("You can only edit your own packs".into());
+            }
+            state.editor = Some(EditorState {
+                pack_id,
+                source: None,
+                params: media::StickerParams { bg: 0.0, zoom: 100.0, outline: 0.0, circle: false },
+            });
+            ui_call(ctx, |ui| {
+                ui.set_editor_open(true);
+                ui.set_editor_has_source(false);
+                ui.set_editor_image(slint::Image::default());
+                ui.set_editor_bg(0.0);
+                ui.set_editor_zoom(100.0);
+                ui.set_editor_outline(0.0);
+                ui.set_editor_circle(false);
+            });
+            Ok(())
+        }
+        Cmd::EditorPick => {
+            #[cfg(target_os = "android")]
+            return Err("Photo picking is not available on Android yet".into());
+            #[cfg(not(target_os = "android"))]
+            {
+                if state.editor.is_none() {
+                    return Ok(());
+                }
+                let Some(path) = media::pick_image_file() else { return Ok(()); };
+                let bytes = fs::read(&path).map_err(|e| e.to_string())?;
+                let rgba = media::load_rgba(&bytes, 1024)?;
+                let raw = {
+                    let ed = state.editor.as_mut().unwrap();
+                    ed.source = Some(rgba);
+                    media::raw_from_rgba(
+                        &media::render_sticker(ed.source.as_ref().unwrap(), &ed.params, 260), 260,
+                    )
+                };
+                ui_call(ctx, move |ui| {
+                    ui.set_editor_has_source(true);
+                    ui.set_editor_image(media::raw_to_slint(&raw));
+                });
+                Ok(())
+            }
+        }
+        Cmd::EditorPreview { bg, zoom, outline, circle } => {
+            let raw = if let Some(ed) = state.editor.as_mut() {
+                ed.params = media::StickerParams { bg, zoom, outline, circle };
+                ed.source.as_ref().map(|src| {
+                    media::raw_from_rgba(&media::render_sticker(src, &ed.params, 260), 260)
+                })
+            } else {
+                None
+            };
+            if let Some(raw) = raw {
+                ui_call(ctx, move |ui| ui.set_editor_image(media::raw_to_slint(&raw)));
+            }
+            Ok(())
+        }
+        Cmd::EditorSave(emoji) => {
+            let (pack_id, source, params) = match &state.editor {
+                Some(ed) => (ed.pack_id, ed.source.clone(), ed.params),
+                None => return Ok(()),
+            };
+            let Some(source) = source else {
+                return Err("Choose a photo for the sticker first".into());
+            };
+            let img = media::render_sticker(&source, &params, 512);
+            let png = media::encode_png(&img)?;
+            let me = client.me.as_ref().map(|p| p.id.clone()).ok_or("Please sign in")?;
+            let url = client.upload(&format!("stickers/{me}/{}.png", call_id()), &png, "image/png")?;
+            client.add_sticker(pack_id, &url, emoji.trim(), 0)?;
+            let needs_cover = state.my_packs.iter().find(|p| p.id == pack_id).is_some_and(|p| p.cover_url.is_none());
+            if needs_cover {
+                client.update_pack(pack_id, None, None, Some(&url), None)?;
+            }
+            state.editor = None;
+            state.selected_pack = pack_id;
+            refresh_packs(client, state, ctx)?;
+            let rows = client.pack_stickers(pack_id)?;
+            let cfg = client.config.clone();
+            for s in &rows {
+                ensure_image(&mut state.cache, &cfg, &s.image_url, 160, &ctx.own);
+            }
+            state.stickers.insert(pack_id, rows);
+            ui_call(ctx, |ui| ui.set_editor_open(false));
+            Ok(())
+        }
+        Cmd::EditorClose => {
+            state.editor = None;
+            ui_call(ctx, |ui| ui.set_editor_open(false));
+            Ok(())
+        }
+        Cmd::MediaReady { url, image } => {
+            state.cache.insert(url, image);
             Ok(())
         }
         Cmd::Setup(..) => Ok(()),
@@ -356,52 +898,222 @@ fn time(stamp: &str) -> String {
         .unwrap_or_default()
 }
 
+fn fmt_duration(ms: u64) -> String {
+    let secs = ms / 1000;
+    format!("0:{:02}", secs)
+}
+
 fn initial(name: &str) -> SharedString {
     name.chars().take(1).collect::<String>().to_uppercase().into()
 }
 
-fn show(ui: &Weak<MainWindow>, client: Option<&Client>, state: &State) {
+fn model<T: Clone + 'static>(items: Vec<T>) -> ModelRc<T> {
+    ModelRc::new(VecModel::from(items))
+}
+
+fn message_preview(m: &Message) -> String {
+    match m.kind.as_str() {
+        "photo" => "📷 Photo".into(),
+        "video_note" => "⭕ Video note".into(),
+        "sticker" => "😀 Sticker".into(),
+        _ => m.body.replace('\n', " "),
+    }
+}
+
+struct BubbleData { id: i32, text: String, time: String, mine: bool, kind: String, image: Option<RawImage>, meta: String }
+struct PackData { id: i32, title: String, description: String, author: String, cover: Option<RawImage>, installed: bool, mine: bool, published: bool }
+struct StickerData { id: i32, pack: i32, image: Option<RawImage> }
+
+fn show(ui: &Weak<MainWindow>, client: Option<&Client>, state: &mut State, own: &Sender<Cmd>) {
     let configured = client.is_some();
     let me = client.and_then(|c| c.me.clone());
-    let my_id = me.as_ref().map_or("", |p| p.id.as_str());
+    let my_id = me.as_ref().map_or("", |p| p.id.as_str()).to_owned();
+    let cfg = client.map(|c| c.config.clone());
+
+    // Start downloading images that are visible right now.
+    if let Some(cfg) = &cfg {
+        let needed: Vec<(String, u32)> = state
+            .messages
+            .iter()
+            .filter(|m| m.peer(&my_id) == state.open)
+            .filter_map(|m| match m.kind.as_str() {
+                "photo" => m.media_url.clone().map(|u| (u, 720)),
+                "sticker" => m.media_url.clone().map(|u| (u, 160)),
+                "video_note" => m.meta["thumb"].as_str().map(|u| (u.to_owned(), 320)),
+                _ => None,
+            })
+            .collect();
+        for (url, size) in needed {
+            ensure_image(&mut state.cache, cfg, &url, size, own);
+        }
+    }
 
     // Newest conversation first; freshly added contacts on top.
     let mut chats: Vec<(i64, Contact)> = state.contacts.iter().map(|c| {
-        let last = state.messages.iter().rev().find(|m| m.peer(my_id) == c.id);
+        let last = state.messages.iter().rev().find(|m| m.peer(&my_id) == c.id);
+        let preview = last.map_or_else(|| "Say hello".to_owned(), message_preview);
         (last.map_or(i64::MAX, |m| m.id), Contact {
             id: c.id.as_str().into(),
             name: c.username.as_str().into(),
             initial: initial(&c.username),
-            preview: last.map_or("Say hello", |m| &m.body).replace('\n', " ").into(),
+            preview: preview.into(),
             time: last.map_or_else(String::new, |m| time(&m.created_at)).into(),
         })
     }).collect();
     chats.sort_by_key(|c| std::cmp::Reverse(c.0));
     let contacts: Vec<Contact> = chats.into_iter().map(|c| c.1).collect();
 
-    let bubbles: Vec<Bubble> = state.messages.iter()
-        .filter(|m| m.peer(my_id) == state.open)
-        .map(|m| Bubble {
-            text: m.body.as_str().into(),
-            time: time(&m.created_at).into(),
-            mine: m.sender == my_id,
+    let raw = |url: Option<&str>| -> Option<RawImage> {
+        url.and_then(|u| state.cache.get(u)).and_then(|o| o.clone())
+    };
+
+    let bubbles: Vec<BubbleData> = state.messages.iter()
+        .filter(|m| m.peer(&my_id) == state.open)
+        .map(|m| {
+            let kind = if m.kind.is_empty() { "text" } else { m.kind.as_str() };
+            let url = match kind {
+                "photo" | "sticker" => m.media_url.as_deref(),
+                "video_note" => m.meta["thumb"].as_str(),
+                _ => None,
+            };
+            let meta = if kind == "video_note" {
+                fmt_duration(m.meta["dur_ms"].as_u64().unwrap_or(0))
+            } else {
+                String::new()
+            };
+            BubbleData {
+                id: m.id as i32,
+                text: m.body.clone(),
+                time: time(&m.created_at),
+                mine: m.sender == my_id,
+                kind: kind.to_owned(),
+                image: raw(url),
+                meta,
+            }
         })
         .collect();
+
+    let pack_item = |p: &StickerPack, mine: bool| -> PackData {
+        PackData {
+            id: p.id as i32,
+            title: p.title.clone(),
+            description: p.description.clone(),
+            author: state.authors.get(&p.owner).cloned().unwrap_or_else(|| "unknown".into()),
+            cover: raw(p.cover_url.as_deref()),
+            installed: state.installed.contains(&p.id),
+            mine,
+            published: p.published,
+        }
+    };
+    let store_items: Vec<PackData> = state.store_packs.iter().map(|p| pack_item(p, p.owner == my_id)).collect();
+    let my_items: Vec<PackData> = state.my_packs.iter().map(|p| pack_item(p, true)).collect();
+
+    let sticker_item = |s: &Sticker| -> StickerData {
+        StickerData { id: s.id as i32, pack: s.pack_id as i32, image: raw(Some(&s.image_url)) }
+    };
+    let pack_stickers: Vec<StickerData> = state
+        .stickers
+        .get(&state.selected_pack)
+        .map(|list| list.iter().map(sticker_item).collect())
+        .unwrap_or_default();
+
+    let mut send_stickers: Vec<StickerData> = Vec::new();
+    let mut seen: Vec<i64> = Vec::new();
+    let mut packs: Vec<i64> = state.my_packs.iter().map(|p| p.id).collect();
+    for id in &state.installed {
+        if !packs.contains(id) {
+            packs.push(*id);
+        }
+    }
+    for pack in packs {
+        if !seen.contains(&pack) {
+            seen.push(pack);
+            if let Some(list) = state.stickers.get(&pack) {
+                send_stickers.extend(list.iter().map(sticker_item));
+            }
+        }
+    }
+
+    let sel = state
+        .my_packs
+        .iter()
+        .find(|p| p.id == state.selected_pack)
+        .map(|p| (p, true))
+        .or_else(|| state.store_packs.iter().find(|p| p.id == state.selected_pack).map(|p| (p, false)));
+    let (sel_title, sel_desc, sel_author, sel_mine, sel_published, sel_installed) = match sel {
+        Some((p, mine)) => (
+            p.title.clone(),
+            p.description.clone(),
+            state.authors.get(&p.owner).cloned().unwrap_or_else(|| "unknown".into()),
+            mine,
+            p.published,
+            state.installed.contains(&p.id),
+        ),
+        None => (String::new(), String::new(), String::new(), false, false, false),
+    };
+
     let active: SharedString = state.open.as_str().into();
     let name: SharedString = state.contacts.iter()
         .find(|c| c.id == state.open)
         .map_or("", |c| &c.username)
         .into();
     let my_name: SharedString = me.map_or_else(String::new, |p| p.username).into();
+    let signed_in = !my_id.is_empty();
+    let selected_pack = state.selected_pack as i32;
 
+    // Slint images are not Send: build every model on the UI thread from sendable raw pixels.
     let _ = ui.upgrade_in_event_loop(move |ui| {
+        let bubbles: Vec<Bubble> = bubbles.into_iter().map(|b| {
+            let has_image = b.image.is_some();
+            let image = b.image.as_ref().map(media::raw_to_slint).unwrap_or_default();
+            Bubble {
+                id: b.id, text: b.text.into(), time: b.time.into(), mine: b.mine,
+                kind: b.kind.into(), image, has_image, meta: b.meta.into(),
+            }
+        }).collect();
+        let packs = |items: Vec<PackData>| -> Vec<PackItem> {
+            items.into_iter().map(|p| {
+                let has_cover = p.cover.is_some();
+                let cover = p.cover.as_ref().map(media::raw_to_slint).unwrap_or_default();
+                PackItem {
+                    id: p.id, title: p.title.into(), description: p.description.into(),
+                    author: p.author.into(), cover, has_cover, installed: p.installed,
+                    mine: p.mine, published: p.published,
+                }
+            }).collect()
+        };
+        let stickers = |items: Vec<StickerData>| -> Vec<StickerItem> {
+            items.into_iter().map(|s| {
+                let has_image = s.image.is_some();
+                let image = s.image.as_ref().map(media::raw_to_slint).unwrap_or_default();
+                StickerItem { id: s.id, pack: s.pack, image, has_image }
+            }).collect()
+        };
         ui.set_configured(configured);
         ui.set_my_name(my_name);
-        ui.set_contacts(ModelRc::new(VecModel::from(contacts)));
-        ui.set_messages(ModelRc::new(VecModel::from(bubbles)));
+        ui.set_contacts(model(contacts));
+        ui.set_messages(model(bubbles));
         ui.set_peer_initial(initial(&name));
         ui.set_peer_name(name);
         ui.set_active(active);
         ui.set_busy(false);
+        ui.set_store_packs(model(packs(store_items)));
+        ui.set_my_packs(model(packs(my_items)));
+        ui.set_pack_stickers(model(stickers(pack_stickers)));
+        ui.set_send_stickers(model(stickers(send_stickers)));
+        ui.set_selected_pack_id(selected_pack);
+        ui.set_selected_pack_title(sel_title.into());
+        ui.set_selected_pack_desc(sel_desc.into());
+        ui.set_selected_pack_author(sel_author.into());
+        ui.set_selected_pack_mine(sel_mine);
+        ui.set_selected_pack_published(sel_published);
+        ui.set_selected_pack_installed(sel_installed);
+        if !signed_in {
+            ui.set_store_open(false);
+            ui.set_stickers_open(false);
+            ui.set_editor_open(false);
+            ui.set_record_open(false);
+            ui.set_note_playing(0);
+        }
     });
 }

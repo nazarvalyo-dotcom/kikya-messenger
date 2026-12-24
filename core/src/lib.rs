@@ -1,4 +1,4 @@
-//! Logic shared by all platforms: Supabase accounts, messages and realtime.
+//! Logic shared by all platforms: Supabase accounts, messages, media, sticker packs and realtime.
 pub mod realtime;
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -6,6 +6,9 @@ use serde_json::{json, Value};
 use std::{fs, path::PathBuf, time::Duration};
 
 pub type Result<T> = std::result::Result<T, String>;
+
+/// Public Storage bucket that holds chat photos, video notes and sticker images.
+pub const MEDIA_BUCKET: &str = "kikya-media";
 
 #[derive(Serialize, Deserialize, Clone, Default)]
 pub struct Config {
@@ -19,12 +22,22 @@ pub struct Profile {
     pub username: String,
 }
 
+fn text_kind() -> String {
+    "text".to_owned()
+}
+
 #[derive(Deserialize, Clone, Debug)]
 pub struct Message {
     pub id: i64,
     pub sender: String,
     pub recipient: String,
     pub body: String,
+    #[serde(default = "text_kind")]
+    pub kind: String,
+    #[serde(default)]
+    pub media_url: Option<String>,
+    #[serde(default)]
+    pub meta: Value,
     pub created_at: String,
 }
 
@@ -32,6 +45,32 @@ impl Message {
     pub fn peer<'a>(&'a self, me: &str) -> &'a str {
         if self.sender == me { &self.recipient } else { &self.sender }
     }
+}
+
+#[derive(Deserialize, Clone, Debug)]
+pub struct StickerPack {
+    pub id: i64,
+    pub owner: String,
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub cover_url: Option<String>,
+    #[serde(default)]
+    pub published: bool,
+    #[serde(default)]
+    pub created_at: String,
+}
+
+#[derive(Deserialize, Clone, Debug)]
+pub struct Sticker {
+    pub id: i64,
+    pub pack_id: i64,
+    pub image_url: String,
+    #[serde(default)]
+    pub emoji: String,
+    #[serde(default)]
+    pub position: i32,
 }
 
 pub fn valid_username(name: &str) -> bool {
@@ -59,6 +98,41 @@ pub struct Signal {
     pub payload: Value,
 }
 
+fn error_from(status: u16, text: &str) -> String {
+    let v: Value = serde_json::from_str(text).unwrap_or_default();
+    ["msg", "message", "error_description", "error"]
+        .iter()
+        .find_map(|k| v[*k].as_str())
+        .map_or_else(|| format!("Server error {status}"), str::to_owned)
+}
+
+fn long_agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .timeout_global(Some(Duration::from_secs(120)))
+        .build()
+        .into()
+}
+
+/// Downloads a public media object (photo, video note, sticker) with a generous size limit.
+pub fn fetch(config: &Config, url: &str) -> Result<Vec<u8>> {
+    let mut response = long_agent()
+        .get(url)
+        .header("apikey", &config.key)
+        .call()
+        .map_err(|e| format!("Network error: {e}"))?;
+    let status = response.status().as_u16();
+    if status >= 300 {
+        return Err(format!("Download failed: HTTP {status}"));
+    }
+    response
+        .body_mut()
+        .with_config()
+        .limit(64 * 1024 * 1024)
+        .read_to_vec()
+        .map_err(|e| e.to_string())
+}
+
 pub struct Client {
     pub config: Config,
     agent: ureq::Agent,
@@ -78,58 +152,84 @@ impl Client {
         Self { config, agent, token: String::new(), me: None }
     }
 
-    fn request(&self, path: &str, body: Option<&Value>) -> Result<(u16, String)> {
+    fn send_raw(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&[u8]>,
+        content_type: Option<&str>,
+        extra: &[(&str, &str)],
+    ) -> Result<(u16, String)> {
         let url = format!("{}{path}", self.config.url);
         let bearer = if self.token.is_empty() { &self.config.key } else { &self.token };
         let auth = format!("Bearer {bearer}");
-        let response = match body {
-            None => self.agent.get(&url)
-                .header("apikey", &self.config.key)
-                .header("Authorization", &auth)
-                .call(),
-            Some(body) => self.agent.post(&url)
-                .header("apikey", &self.config.key)
-                .header("Authorization", &auth)
-                .header("Content-Type", "application/json")
-                .send(body.to_string()),
-        };
-        let mut response = response.map_err(|e| format!("Network error: {e}"))?;
+        let mut response = match method {
+            "GET" | "DELETE" => {
+                let mut req = if method == "GET" { self.agent.get(&url) } else { self.agent.delete(&url) };
+                req = req.header("apikey", &self.config.key).header("Authorization", &auth);
+                for (k, v) in extra {
+                    req = req.header(*k, *v);
+                }
+                req.call()
+            }
+            _ => {
+                let mut req = if method == "PATCH" { self.agent.patch(&url) } else { self.agent.post(&url) };
+                req = req
+                    .header("apikey", &self.config.key)
+                    .header("Authorization", &auth)
+                    .header("Content-Type", content_type.unwrap_or("application/json"));
+                for (k, v) in extra {
+                    req = req.header(*k, *v);
+                }
+                req.send(body.unwrap_or(&[]))
+            }
+        }
+        .map_err(|e| format!("Network error: {e}"))?;
         let status = response.status().as_u16();
         let text = response.body_mut().read_to_string().map_err(|e| e.to_string())?;
         Ok((status, text))
     }
 
-    fn delete(&self, path: &str) -> Result<()> {
-        let url = format!("{}{path}", self.config.url);
-        let bearer = if self.token.is_empty() { &self.config.key } else { &self.token };
-        let mut response = self.agent.delete(&url)
-            .header("apikey", &self.config.key)
-            .header("Authorization", &format!("Bearer {bearer}"))
-            .call()
-            .map_err(|e| format!("Network error: {e}"))?;
-        response.body_mut().read_to_string().map_err(|e| e.to_string())?;
-        Ok(())
+    fn my_id(&self) -> Result<String> {
+        self.me.as_ref().map(|p| p.id.clone()).ok_or_else(|| "Please sign in".into())
     }
 
-    /// Sends the request, refreshing an expired session once.
-    fn call(&mut self, path: &str, body: Option<Value>) -> Result<String> {
-        let (mut status, mut text) = self.request(path, body.as_ref())?;
+    /// Sends a JSON request, refreshing an expired session once.
+    fn call_h(&mut self, path: &str, body: Option<Value>, extra: &[(&str, &str)]) -> Result<String> {
+        let payload = body.as_ref().map(|b| serde_json::to_vec(b).unwrap_or_default());
+        let method = if payload.is_some() { "POST" } else { "GET" };
+        let (mut status, mut text) =
+            self.send_raw(method, path, payload.as_deref(), Some("application/json"), extra)?;
         if status == 401 && self.me.is_some() {
             self.resume()?;
-            (status, text) = self.request(path, body.as_ref())?;
+            (status, text) =
+                self.send_raw(method, path, payload.as_deref(), Some("application/json"), extra)?;
         }
         if status < 300 {
             return Ok(text);
         }
-        let v: Value = serde_json::from_str(&text).unwrap_or_default();
-        Err(["msg", "message", "error_description", "error"]
-            .iter()
-            .find_map(|k| v[*k].as_str())
-            .map_or_else(|| format!("Server error {status}"), str::to_owned))
+        Err(error_from(status, &text))
+    }
+
+    fn call(&mut self, path: &str, body: Option<Value>) -> Result<String> {
+        self.call_h(path, body, &[])
     }
 
     fn get<T: DeserializeOwned>(&mut self, path: &str) -> Result<T> {
         serde_json::from_str(&self.call(path, None)?).map_err(|e| e.to_string())
+    }
+
+    fn delete_checked(&mut self, path: &str) -> Result<()> {
+        let (mut status, mut text) = self.send_raw("DELETE", path, None, None, &[])?;
+        if status == 401 && self.me.is_some() {
+            self.resume()?;
+            (status, text) = self.send_raw("DELETE", path, None, None, &[])?;
+        }
+        if status < 300 {
+            Ok(())
+        } else {
+            Err(error_from(status, &text))
+        }
     }
 
     fn session_file() -> PathBuf {
@@ -174,8 +274,14 @@ impl Client {
         let refresh = fs::read_to_string(Self::session_file()).map_err(|_| "Please sign in")?;
         self.token.clear();
         self.me = None;
-        let body = json!({"refresh_token": refresh});
-        let (status, text) = self.request("/auth/v1/token?grant_type=refresh_token", Some(&body))?;
+        let body = json!({"refresh_token": refresh}).to_string();
+        let (status, text) = self.send_raw(
+            "POST",
+            "/auth/v1/token?grant_type=refresh_token",
+            Some(body.as_bytes()),
+            Some("application/json"),
+            &[],
+        )?;
         if status >= 300 {
             return Err("Session expired, please sign in".into());
         }
@@ -198,6 +304,9 @@ impl Client {
     }
 
     pub fn profiles(&mut self, ids: &[&str]) -> Result<Vec<Profile>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
         self.get(&format!("/rest/v1/profiles?id=in.({})", ids.join(",")))
     }
 
@@ -212,6 +321,177 @@ impl Client {
         let body = json!({"recipient": recipient, "body": text});
         self.call("/rest/v1/messages", Some(body)).map(drop)
     }
+
+    /// Sends a media message: photo, video note or sticker.
+    pub fn send_media(
+        &mut self, recipient: &str, kind: &str, body: &str, media_url: &str, meta: Value,
+    ) -> Result<()> {
+        let body = json!({
+            "recipient": recipient, "body": body, "kind": kind,
+            "media_url": media_url, "meta": meta,
+        });
+        self.call("/rest/v1/messages", Some(body)).map(drop)
+    }
+
+    /// Uploads bytes to the public `kikya-media` Storage bucket and returns the public URL.
+    pub fn upload(&mut self, path: &str, bytes: &[u8], content_type: &str) -> Result<String> {
+        let path = path.trim_start_matches('/');
+        let endpoint = format!("/storage/v1/object/{MEDIA_BUCKET}/{path}");
+        let agent = long_agent();
+        let mut attempt = 0;
+        loop {
+            let url = format!("{}{endpoint}", self.config.url);
+            let bearer = if self.token.is_empty() { &self.config.key } else { &self.token };
+            let mut response = agent
+                .post(&url)
+                .header("apikey", &self.config.key)
+                .header("Authorization", &format!("Bearer {bearer}"))
+                .header("Content-Type", content_type)
+                .header("x-upsert", "true")
+                .send(bytes)
+                .map_err(|e| format!("Upload error: {e}"))?;
+            let status = response.status().as_u16();
+            let text = response.body_mut().read_to_string().unwrap_or_default();
+            if status == 401 && self.me.is_some() && attempt == 0 {
+                attempt += 1;
+                self.resume()?;
+                continue;
+            }
+            if status >= 300 {
+                return Err(format!(
+                    "Upload failed ({}). Did you re-run supabase/schema.sql to create the kikya-media bucket?",
+                    error_from(status, &text)
+                ));
+            }
+            return Ok(format!("{}/storage/v1/object/public/{MEDIA_BUCKET}/{path}", self.config.url));
+        }
+    }
+
+    /// Makes sure a profile username is known for sticker pack authors.
+    pub fn profiles_by_ids(&mut self, ids: &[String]) -> Result<Vec<Profile>> {
+        let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+        self.profiles(&refs)
+    }
+
+    // ---- Sticker packs and store ----
+
+    pub fn my_packs(&mut self) -> Result<Vec<StickerPack>> {
+        let id = self.my_id()?;
+        self.get(&format!("/rest/v1/sticker_packs?owner=eq.{id}&order=created_at.desc"))
+    }
+
+    pub fn store_packs(&mut self) -> Result<Vec<StickerPack>> {
+        self.get("/rest/v1/sticker_packs?published=eq.true&order=created_at.desc&limit=100")
+    }
+
+    pub fn create_pack(&mut self, title: &str, description: &str) -> Result<i64> {
+        let title = title.trim();
+        if title.is_empty() || title.chars().count() > 40 {
+            return Err("Pack title: 1-40 characters".into());
+        }
+        if description.chars().count() > 160 {
+            return Err("Description is too long (max 160)".into());
+        }
+        let id = self.my_id()?;
+        let body = json!({"owner": id, "title": title, "description": description.trim()});
+        let text = self.call_h(
+            "/rest/v1/sticker_packs", Some(body), &[("Prefer", "return=representation")],
+        )?;
+        let rows: Vec<StickerPack> = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+        rows.first().map(|p| p.id).ok_or_else(|| "Pack was not created".into())
+    }
+
+    pub fn update_pack(
+        &mut self, id: i64, title: Option<&str>, description: Option<&str>,
+        cover_url: Option<&str>, published: Option<bool>,
+    ) -> Result<()> {
+        let mut body = serde_json::Map::new();
+        if let Some(t) = title {
+            body.insert("title".into(), json!(t));
+        }
+        if let Some(d) = description {
+            body.insert("description".into(), json!(d));
+        }
+        if let Some(c) = cover_url {
+            body.insert("cover_url".into(), json!(c));
+        }
+        if let Some(p) = published {
+            body.insert("published".into(), json!(p));
+        }
+        if body.is_empty() {
+            return Ok(());
+        }
+        let payload = serde_json::to_vec(&Value::Object(body)).unwrap_or_default();
+        let path = format!("/rest/v1/sticker_packs?id=eq.{id}");
+        let (mut status, mut text) =
+            self.send_raw("PATCH", &path, Some(&payload), Some("application/json"), &[])?;
+        if status == 401 && self.me.is_some() {
+            self.resume()?;
+            (status, text) =
+                self.send_raw("PATCH", &path, Some(&payload), Some("application/json"), &[])?;
+        }
+        if status < 300 {
+            Ok(())
+        } else {
+            Err(error_from(status, &text))
+        }
+    }
+
+    pub fn delete_pack(&mut self, id: i64) -> Result<()> {
+        self.delete_checked(&format!("/rest/v1/sticker_packs?id=eq.{id}"))
+    }
+
+    pub fn pack_stickers(&mut self, pack_id: i64) -> Result<Vec<Sticker>> {
+        self.get(&format!("/rest/v1/stickers?pack_id=eq.{pack_id}&order=position.asc,id.asc"))
+    }
+
+    pub fn stickers_for_packs(&mut self, ids: &[i64]) -> Result<Vec<Sticker>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let list: Vec<String> = ids.iter().map(i64::to_string).collect();
+        self.get(&format!(
+            "/rest/v1/stickers?pack_id=in.({})&order=pack_id.asc,position.asc,id.asc",
+            list.join(",")
+        ))
+    }
+
+    pub fn add_sticker(&mut self, pack_id: i64, image_url: &str, emoji: &str, position: i32) -> Result<()> {
+        let body = json!({
+            "pack_id": pack_id, "image_url": image_url, "emoji": emoji, "position": position,
+        });
+        self.call("/rest/v1/stickers", Some(body)).map(drop)
+    }
+
+    pub fn delete_sticker(&mut self, id: i64) -> Result<()> {
+        self.delete_checked(&format!("/rest/v1/stickers?id=eq.{id}"))
+    }
+
+    pub fn installed_packs(&mut self) -> Result<Vec<i64>> {
+        #[derive(Deserialize)]
+        struct Row {
+            pack_id: i64,
+        }
+        let id = self.my_id()?;
+        let rows: Vec<Row> =
+            self.get(&format!("/rest/v1/installed_packs?select=pack_id&user_id=eq.{id}"))?;
+        Ok(rows.into_iter().map(|r| r.pack_id).collect())
+    }
+
+    pub fn install_pack(&mut self, pack_id: i64) -> Result<()> {
+        let id = self.my_id()?;
+        self.call("/rest/v1/installed_packs", Some(json!({"user_id": id, "pack_id": pack_id})))
+            .map(drop)
+    }
+
+    pub fn uninstall_pack(&mut self, pack_id: i64) -> Result<()> {
+        let id = self.my_id()?;
+        self.delete_checked(&format!(
+            "/rest/v1/installed_packs?user_id=eq.{id}&pack_id=eq.{pack_id}"
+        ))
+    }
+
+    // ---- Call signaling ----
 
     /// Call signaling delivered through Supabase Realtime (postgres_changes).
     pub fn signals(&mut self, since: i64) -> Result<Vec<Signal>> {
@@ -237,9 +517,9 @@ impl Client {
     /// Deletes old signals created by this account so the table stays small.
     pub fn clear_signals(&mut self, before: &str) {
         let Some(me) = self.me.as_ref() else { return };
-        let _ = self.delete(
-            &format!("/rest/v1/call_signals?from_user=eq.{}&created_at=lt.{before}", me.id),
-        );
+        let _ = self.delete_checked(&format!(
+            "/rest/v1/call_signals?from_user=eq.{}&created_at=lt.{before}", me.id
+        ));
     }
 }
 

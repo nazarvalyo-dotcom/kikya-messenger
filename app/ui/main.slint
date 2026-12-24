@@ -1,18 +1,33 @@
-import { ListView, ComboBox } from "std-widgets.slint";
-import { Theme, Glass, Label, Avatar, Button, Field } from "widgets.slint";
+import { ListView, ComboBox, Slider } from "std-widgets.slint";
+import { Theme, Glass, Label, Avatar, Button, Field, Checker } from "widgets.slint";
 
-export struct Bubble { text: string, time: string, mine: bool }
+export struct Bubble { id: int, text: string, time: string, mine: bool, kind: string, image: image, has-image: bool, meta: string }
 export struct Contact { id: string, name: string, initial: string, preview: string, time: string }
+export struct PackItem { id: int, title: string, description: string, author: string, cover: image, has-cover: bool, installed: bool, mine: bool, published: bool }
+export struct StickerItem { id: int, pack: int, image: image, has-image: bool }
 
 component Logo inherits Image {
     source: @image-url("../assets/icon.png");
 }
 
+// Small glowing dot used by the recording timer.
+component PulseDot inherits Rectangle {
+    in property <bool> on;
+    width: 11px;
+    height: 11px;
+    border-radius: 6px;
+    background: Theme.danger;
+    drop-shadow-blur: on ? 14px : 0px;
+    drop-shadow-color: #ff5c7c99;
+    opacity: on ? 1 : 0.25;
+    animate opacity, drop-shadow-blur { duration: 260ms; }
+}
+
 export component MainWindow inherits Window {
     title: "Kikya Messenger";
     icon: @image-url("../assets/icon.png");
-    preferred-width: 980px;
-    preferred-height: 680px;
+    preferred-width: 1040px;
+    preferred-height: 720px;
     min-width: 360px;
     min-height: 560px;
     background: Theme.surface;
@@ -38,6 +53,47 @@ export component MainWindow inherits Window {
     in-out property <image> local-video;
     in-out property <image> remote-video;
 
+    // Sticker store and packs.
+    in property <[PackItem]> store-packs;
+    in property <[PackItem]> my-packs;
+    in property <[StickerItem]> pack-stickers;
+    in property <[StickerItem]> send-stickers;
+    in-out property <int> selected-pack-id: 0;
+    in property <string> selected-pack-title;
+    in property <string> selected-pack-desc;
+    in property <string> selected-pack-author;
+    in property <bool> selected-pack-mine;
+    in property <bool> selected-pack-published;
+    in property <bool> selected-pack-installed;
+
+    in-out property <bool> store-open: false;
+    in-out property <int> store-tab: 0;
+    in-out property <bool> stickers-open: false;
+    in-out property <string> new-pack-title;
+    in-out property <string> new-pack-desc;
+
+    // Sticker editor.
+    in-out property <bool> editor-open: false;
+    in property <bool> editor-has-source;
+    in-out property <image> editor-image;
+    in-out property <float> editor-bg: 0;
+    in-out property <float> editor-zoom: 100;
+    in-out property <float> editor-outline: 0;
+    in-out property <bool> editor-circle: false;
+    in-out property <string> editor-emoji;
+
+    // Video notes.
+    in-out property <bool> record-open: false;
+    in property <bool> has-record-video;
+    in-out property <image> record-video;
+    in-out property <int> note-playing: 0;
+    in property <float> note-progress: 0;
+    in-out property <image> note-video;
+
+    // Full-screen photo viewer.
+    in-out property <bool> viewer-open: false;
+    in-out property <image> viewer-image;
+
     callback setup(string, string);
     callback auth(bool, string, string, string);
     callback add-contact(string);
@@ -52,80 +108,145 @@ export component MainWindow inherits Window {
     callback select-speaker(int);
     callback select-source(int);
     callback refresh-devices();
+    callback pick-photo();
+    callback record-start();
+    callback record-stop();
+    callback record-cancel();
+    callback play-note(int);
+    callback stop-note();
+    callback sticker-panel(bool);
+    callback send-sticker(int);
+    callback store-refresh();
+    callback open-pack(int);
+    callback toggle-publish(int);
+    callback delete-pack(int);
+    callback install-pack(int);
+    callback uninstall-pack(int);
+    callback create-pack(string, string);
+    callback delete-sticker(int);
+    callback editor-begin(int);
+    callback editor-pick();
+    callback editor-preview(float, float, float, bool);
+    callback editor-save(string);
+    callback editor-close();
 
-    property <bool> narrow: root.mobile || self.width < 660px;
+    property <bool> narrow: root.mobile || self.width < 700px;
     property <bool> list-shown: false;
     property <bool> register: false;
     property <bool> devices-open: false;
+    property <bool> drift: false;
+    property <bool> error-shown: false;
+    property <int> record-ticks: 0;
     in-out property <int> mic-index: 0;
     in-out property <int> speaker-index: 0;
     in-out property <int> source-index: 0;
 
-    Rectangle { background: @radial-gradient(circle, #7c2cff38 0%, #7c2cff00 75%); }
-    Rectangle { background: @linear-gradient(135deg, #8b3cff33 0%, #8b3cff00 38%, #6f6bff00 64%, #6f6bff2e 100%); }
+    // ---- Ambient liquid light (slowly drifting colored blobs behind the glass) ----
+    Rectangle { background: Theme.surface; }
+    Rectangle {
+        width: min(root.width, root.height) * 0.95;
+        height: self.width;
+        border-radius: self.width / 2;
+        x: root.drift ? -self.width * 0.35 : -self.width * 0.1;
+        y: root.drift ? -self.height * 0.35 : -self.height * 0.15;
+        background: @radial-gradient(circle, #8b5cf666 0%, #8b5cf600 70%);
+        animate x, y { duration: 14000ms; easing: ease-in-out; }
+    }
+    Rectangle {
+        width: min(root.width, root.height) * 0.8;
+        height: self.width;
+        border-radius: self.width / 2;
+        x: root.drift ? root.width - self.width * 0.55 : root.width - self.width * 0.9;
+        y: root.drift ? -self.height * 0.1 : root.height * 0.25;
+        background: @radial-gradient(circle, #38bdf84d 0%, #38bdf800 70%);
+        animate x, y { duration: 17000ms; easing: ease-in-out; }
+    }
+    Rectangle {
+        width: min(root.width, root.height) * 0.9;
+        height: self.width;
+        border-radius: self.width / 2;
+        x: root.drift ? root.width * 0.45 : root.width * 0.2;
+        y: root.drift ? root.height - self.height * 0.5 : root.height - self.height * 0.95;
+        background: @radial-gradient(circle, #f472b64d 0%, #f472b600 70%);
+        animate x, y { duration: 19000ms; easing: ease-in-out; }
+    }
+    Timer { interval: 9s; running: true; triggered => { root.drift = !root.drift; } }
+    Timer { interval: 200ms; running: root.record-open; triggered => { if root.record-ticks < 80 { root.record-ticks += 1; } if root.record-ticks >= 60 { root.record-stop(); } } }
+    Timer { interval: 5s; running: root.error-shown; triggered => { root.error-shown = false; } }
+    changed error => { root.error-shown = root.error != ""; }
+    changed record-open => { if !root.record-open { root.record-ticks = 0; } }
+    changed editor-open => { if root.editor-open { root.editor-emoji = ""; } }
 
-    // Server setup and sign in.
-    if root.my-name == "": Glass {
-        width: min(400px, root.width - 32px);
-        height: self.preferred-height;
+    // ---- Setup and sign in ----
+    if root.my-name == "": Rectangle {
+        x: 0; y: 0; width: 100%; height: 100%;
         VerticalLayout {
-            padding: 28px;
-            spacing: 12px;
-            HorizontalLayout { alignment: center; Logo { width: 92px; height: 92px; } }
-            Label { text: "Kikya Messenger"; font-size: 24px; font-weight: 700; horizontal-alignment: center; }
-
-            if !root.configured: VerticalLayout {
-                spacing: 12px;
-                Label { text: "Connect your Supabase project"; color: Theme.muted; horizontal-alignment: center; }
-                url := Field { placeholder: "Project URL"; }
-                key := Field { placeholder: "Publishable key"; }
-                Button { label: "Connect"; primary: true; clicked => { root.setup(url.text, key.text); } }
-            }
-
-            if root.configured: VerticalLayout {
-                spacing: 12px;
-                function submit() {
-                    if !root.busy { root.auth(root.register, email.text, password.text, username.text); }
+            alignment: center;
+            HorizontalLayout {
+                alignment: center;
+                Glass {
+                    width: min(420px, root.width - 32px);
+                    height: self.preferred-height;
+                    VerticalLayout {
+                        padding: 28px;
+                        spacing: 12px;
+                        HorizontalLayout { alignment: center; Logo { width: 92px; height: 92px; } }
+                        Label { text: "Kikya Messenger"; font-size: 26px; font-weight: 800; horizontal-alignment: center; }
+                        if !root.configured: VerticalLayout {
+                            spacing: 12px;
+                            Label { text: "Connect your Supabase project"; color: Theme.muted; horizontal-alignment: center; }
+                            url := Field { placeholder: "Project URL"; }
+                            key := Field { placeholder: "Publishable key"; }
+                            Button { label: "Connect"; primary: true; clicked => { root.setup(url.text, key.text); } }
+                        }
+                        if root.configured: VerticalLayout {
+                            spacing: 12px;
+                            function submit() {
+                                if !root.busy { root.auth(root.register, email.text, password.text, username.text); }
+                            }
+                            Label {
+                                text: root.register ? "Create your account" : "Welcome back";
+                                color: Theme.muted;
+                                horizontal-alignment: center;
+                            }
+                            username := Field {
+                                placeholder: "Username (a-z, 0-9, _)";
+                                visible: root.register;
+                                height: root.register ? 44px : 0px;
+                                accepted => { parent.submit(); }
+                            }
+                            email := Field { placeholder: "Email"; accepted => { parent.submit(); } }
+                            password := Field { placeholder: "Password"; secret: true; accepted => { parent.submit(); } }
+                            Button {
+                                label: root.busy ? "Please wait…" : root.register ? "Sign up" : "Sign in";
+                                primary: true;
+                                enabled: !root.busy;
+                                clicked => { parent.submit(); }
+                            }
+                            Button {
+                                label: root.register ? "I already have an account" : "Create an account";
+                                clicked => { root.register = !root.register; }
+                            }
+                        }
+                        if root.error != "" && root.error-shown: Label {
+                            text: root.error;
+                            color: Theme.danger;
+                            wrap: word-wrap;
+                            horizontal-alignment: center;
+                        }
+                    }
                 }
-                Label {
-                    text: root.register ? "Create your account" : "Welcome back";
-                    color: Theme.muted;
-                    horizontal-alignment: center;
-                }
-                username := Field {
-                    placeholder: "Username (a-z, 0-9, _)";
-                    visible: root.register;
-                    height: root.register ? 46px : 0px;
-                    accepted => { parent.submit(); }
-                }
-                email := Field { placeholder: "Email"; accepted => { parent.submit(); } }
-                password := Field { placeholder: "Password"; secret: true; accepted => { parent.submit(); } }
-                Button {
-                    label: root.busy ? "Please wait…" : root.register ? "Sign up" : "Sign in";
-                    primary: true;
-                    enabled: !root.busy;
-                    clicked => { parent.submit(); }
-                }
-                Button {
-                    label: root.register ? "I already have an account" : "Create an account";
-                    clicked => { root.register = !root.register; }
-                }
-            }
-            if root.error != "": Label {
-                text: root.error;
-                color: #ff6b8a;
-                wrap: word-wrap;
-                horizontal-alignment: center;
             }
         }
     }
 
+    // ---- Signed in: sidebar + chat ----
     if root.my-name != "": HorizontalLayout {
         padding: 12px;
         spacing: 12px;
 
         if !root.narrow || root.active == "" || root.list-shown: Glass {
-            width: root.narrow ? root.width - 24px : 300px;
+            width: root.narrow ? root.width - 24px : 310px;
             VerticalLayout {
                 padding: 14px;
                 spacing: 12px;
@@ -134,7 +255,7 @@ export component MainWindow inherits Window {
                     Logo { width: 42px; height: 42px; }
                     VerticalLayout {
                         horizontal-stretch: 1;
-                        Label { text: "Kikya"; font-size: 20px; font-weight: 700; }
+                        Label { text: "Kikya"; font-size: 21px; font-weight: 800; }
                         Label { text: "@" + root.my-name; color: Theme.primary; font-size: 12px; overflow: elide; }
                     }
                     Button { label: Theme.dark ? "☀" : "☾"; clicked => { Theme.dark = !Theme.dark; } }
@@ -152,13 +273,17 @@ export component MainWindow inherits Window {
                         clicked => { root.add-contact(search.text); search.text = ""; root.list-shown = false; }
                     }
                 }
+                Button {
+                    label: "🛍  Sticker store";
+                    clicked => { root.store-open = true; root.store-refresh(); }
+                }
                 ListView {
                     vertical-stretch: 1;
                     for c in root.contacts: Rectangle {
                         height: 66px;
-                        border-radius: 16px;
+                        border-radius: 18px;
                         background: c.id == root.active ? Theme.soft : row.has-hover ? Theme.field : transparent;
-                        animate background { duration: 160ms; }
+                        animate background { duration: 180ms; }
                         HorizontalLayout {
                             padding: 10px;
                             spacing: 12px;
@@ -166,16 +291,15 @@ export component MainWindow inherits Window {
                             VerticalLayout {
                                 horizontal-stretch: 1;
                                 HorizontalLayout {
-                                    Label { text: c.name; font-weight: 600; horizontal-stretch: 1; overflow: elide; }
+                                    Label { text: c.name; font-weight: 700; horizontal-stretch: 1; overflow: elide; }
                                     Label { text: c.time; color: Theme.muted; font-size: 11px; }
                                 }
                                 Label { text: c.preview; color: Theme.muted; font-size: 13px; overflow: elide; }
                             }
                         }
-                        row := TouchArea { clicked => { root.list-shown = false; root.open-chat(c.id); } }
+                        row := TouchArea { clicked => { root.list-shown = false; root.stickers-open = false; root.open-chat(c.id); } }
                     }
                 }
-                if root.error != "": Label { text: root.error; color: #ff6b8a; wrap: word-wrap; }
                 Button { label: "Sign out"; clicked => { root.sign-out(); } }
             }
         }
@@ -194,15 +318,15 @@ export component MainWindow inherits Window {
             horizontal-stretch: 1;
             spacing: 12px;
             Glass {
-                height: 68px;
+                height: 70px;
                 HorizontalLayout {
                     padding: 12px;
-                    spacing: 12px;
+                    spacing: 10px;
                     if root.narrow: Button { label: "←"; clicked => { root.list-shown = true; } }
                     Avatar { initial: root.peer-initial; }
                     VerticalLayout {
                         horizontal-stretch: 1;
-                        Label { text: "@" + root.peer-name; font-size: 16px; font-weight: 600; }
+                        Label { text: "@" + root.peer-name; font-size: 16px; font-weight: 700; overflow: elide; }
                         Label { text: "Not end-to-end encrypted yet"; color: Theme.muted; font-size: 12px; overflow: elide; }
                     }
                     Button { label: "📞"; clicked => { root.call-start(false); } }
@@ -215,37 +339,188 @@ export component MainWindow inherits Window {
                 changed content-height => { self.content-y = min(0px, self.visible-height - self.content-height); }
                 for m in root.messages: HorizontalLayout {
                     alignment: m.mine ? end : start;
-                    padding: 3px;
-                    padding-right: 14px;
-                    Rectangle {
+                    padding: 4px;
+                    padding-left: 12px;
+                    padding-right: 12px;
+
+                    if m.kind == "sticker": Rectangle {
+                        width: 132px;
+                        height: 132px;
+                        background: transparent;
+                        if m.has-image: Image { source: m.image; width: 100%; height: 100%; image-fit: contain; }
+                        if !m.has-image: Rectangle {
+                            border-radius: 24px;
+                            background: Theme.field;
+                            Label { text: "😀"; horizontal-alignment: center; vertical-alignment: center; font-size: 40px; }
+                        }
+                    }
+
+                    if m.kind == "photo": Rectangle {
+                        max-width: list.visible-width * 0.68;
+                        border-radius: 24px;
+                        clip: true;
+                        background: m.mine ? Theme.brand : Theme.glass-strong;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        drop-shadow-blur: 26px;
+                        drop-shadow-color: #00000055;
+                        drop-shadow-offset-y: 8px;
+                        VerticalLayout {
+                            padding: 5px;
+                            spacing: 3px;
+                            if m.has-image: Rectangle {
+                                border-radius: 19px;
+                                clip: true;
+                                background: #00000050;
+                                Image {
+                                    source: m.image;
+                                    width: min(300px, list.visible-width * 0.6);
+                                    height: min(340px, list.visible-width * 0.45);
+                                    image-fit: contain;
+                                }
+                                TouchArea { clicked => { root.viewer-image = m.image; root.viewer-open = true; } }
+                            }
+                            if !m.has-image: Rectangle {
+                                width: 230px;
+                                height: 150px;
+                                border-radius: 19px;
+                                background: #ffffff14;
+                                Label { text: "Loading photo…"; color: Theme.muted; horizontal-alignment: center; vertical-alignment: center; }
+                            }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                padding-left: 8px;
+                                padding-right: 10px;
+                                Label { text: m.mine ? "You" : "@" + root.peer-name; color: m.mine ? #ffffffd9 : Theme.muted; font-size: 10px; horizontal-stretch: 1; }
+                                Label { text: m.time; color: m.mine ? #ffffffb0 : Theme.muted; font-size: 10px; }
+                            }
+                        }
+                    }
+
+                    if m.kind == "video_note": VerticalLayout {
+                        spacing: 4px;
+                        Rectangle {
+                            width: 152px;
+                            height: 152px;
+                            border-radius: 78px;
+                            clip: true;
+                            background: #0b0714;
+                            border-width: 3px;
+                            border-color: m.id == root.note-playing ? Theme.accent : (m.mine ? Theme.primary : Theme.accent);
+                            drop-shadow-blur: 28px;
+                            drop-shadow-color: #7c5cff66;
+                            drop-shadow-offset-y: 8px;
+                            animate border-color { duration: 220ms; }
+                            if m.has-image: Image { source: m.image; width: 100%; height: 100%; image-fit: cover; }
+                            if !m.has-image: Label { text: "⭕"; font-size: 46px; horizontal-alignment: center; vertical-alignment: center; }
+                            Rectangle {
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                width: 46px;
+                                height: 46px;
+                                border-radius: 23px;
+                                background: #00000075;
+                                border-width: 1px;
+                                border-color: #ffffff4d;
+                                Label { text: "▶"; color: white; font-size: 18px; horizontal-alignment: center; vertical-alignment: center; }
+                            }
+                            Rectangle {
+                                x: (parent.width - self.width) / 2;
+                                y: parent.height - 34px;
+                                width: dur.preferred-width + 18px;
+                                height: 21px;
+                                border-radius: 11px;
+                                background: #00000094;
+                                dur := Label { text: m.meta; color: white; font-size: 10px; horizontal-alignment: center; }
+                            }
+                            TouchArea { clicked => { root.play-note(m.id); } }
+                        }
+                        Label { text: m.time; font-size: 10px; color: Theme.muted; horizontal-alignment: m.mine ? right : left; }
+                    }
+
+                    if m.kind != "sticker" && m.kind != "photo" && m.kind != "video_note": Rectangle {
                         max-width: list.visible-width * 0.72;
-                        border-radius: 18px;
-                        border-bottom-right-radius: m.mine ? 5px : 18px;
-                        border-bottom-left-radius: m.mine ? 18px : 5px;
-                        background: m.mine ? Theme.brand : Theme.glass;
+                        border-radius: 20px;
+                        border-bottom-right-radius: m.mine ? 6px : 20px;
+                        border-bottom-left-radius: m.mine ? 20px : 6px;
+                        background: m.mine ? Theme.brand : Theme.glass-strong;
                         border-width: m.mine ? 0px : 1px;
                         border-color: Theme.border;
+                        drop-shadow-blur: 18px;
+                        drop-shadow-color: #00000040;
+                        drop-shadow-offset-y: 6px;
                         VerticalLayout {
                             padding: 11px;
                             padding-left: 15px;
                             padding-right: 15px;
                             spacing: 3px;
                             Label { text: m.text; wrap: word-wrap; color: m.mine ? white : Theme.text; }
-                            Label {
-                                text: m.time;
-                                font-size: 10px;
-                                color: m.mine ? #ffffffb0 : Theme.muted;
-                                horizontal-alignment: right;
+                            Label { text: m.time; font-size: 10px; color: m.mine ? #ffffffb0 : Theme.muted; horizontal-alignment: right; }
+                        }
+                    }
+                }
+            }
+
+            // Sticker strip (slides open above the composer).
+            Glass {
+                height: root.stickers-open ? 156px : 0px;
+                opacity: root.stickers-open ? 1 : 0;
+                clip: true;
+                animate height, opacity { duration: 260ms; easing: ease-out; }
+                VerticalLayout {
+                    visible: root.stickers-open;
+                    padding: 10px;
+                    spacing: 6px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Label { text: "Stickers"; font-weight: 700; horizontal-stretch: 1; }
+                        Button { label: "Store & packs"; clicked => { root.store-open = true; root.store-refresh(); } }
+                    }
+                    if root.send-stickers.length == 0: Label {
+                        text: "No stickers yet. Open the store, install a pack or create your own in My packs.";
+                        color: Theme.muted;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+                    if root.send-stickers.length > 0: Flickable {
+                        height: 94px;
+                        content-width: root.send-stickers.length * 100px;
+                        content-height: 94px;
+                        HorizontalLayout {
+                            x: 0;
+                            y: 0;
+                            height: 92px;
+                            width: root.send-stickers.length * 100px;
+                            spacing: 8px;
+                            for s in root.send-stickers: Rectangle {
+                                width: 92px;
+                                height: 92px;
+                                border-radius: 24px;
+                                background: Theme.field;
+                                border-width: 1px;
+                                border-color: tile.has-hover ? Theme.primary.with-alpha(0.5) : Theme.hairline;
+                                animate border-color, background { duration: 180ms; }
+                                if s.has-image: Image { source: s.image; width: 76px; height: 76px; x: 8px; y: 8px; image-fit: contain; }
+                                if !s.has-image: Label { text: "😀"; horizontal-alignment: center; vertical-alignment: center; font-size: 28px; }
+                                tile := TouchArea { clicked => { root.send-sticker(s.id); } }
                             }
                         }
                     }
                 }
             }
+
             Glass {
-                height: 66px;
+                height: 68px;
                 HorizontalLayout {
                     padding: 10px;
-                    spacing: 10px;
+                    spacing: 8px;
+                    Button {
+                        label: root.stickers-open ? "😀" : "🙂";
+                        active: root.stickers-open;
+                        clicked => { root.stickers-open = !root.stickers-open; root.sticker-panel(root.stickers-open); }
+                    }
+                    Button { label: "🖼"; clicked => { root.pick-photo(); } }
+                    Button { label: "⭕"; clicked => { root.record-start(); } }
                     message := Field {
                         horizontal-stretch: 1;
                         placeholder: "Message";
@@ -261,31 +536,180 @@ export component MainWindow inherits Window {
         }
     }
 
-    // Real device selection and live local preview (camera, screen or window).
+    // ---- Error toast ----
+    if root.error != "" && root.error-shown: Rectangle {
+        x: (root.width - self.width) / 2;
+        y: 18px;
+        width: min(520px, root.width - 28px);
+        height: toast-label.preferred-height + 22px;
+        border-radius: 18px;
+        background: #2a1024e6;
+        border-width: 1px;
+        border-color: #ff5c7c66;
+        drop-shadow-blur: 30px;
+        drop-shadow-color: #00000080;
+        drop-shadow-offset-y: 10px;
+        z: 100;
+        toast-label := Label {
+            x: 14px;
+            y: 11px;
+            width: parent.width - 28px;
+            text: root.error;
+            color: #ffd7e0;
+            font-size: 13px;
+            wrap: word-wrap;
+        }
+        TouchArea { clicked => { root.error-shown = false; } }
+    }
+
+    // ---- Video note recorder ----
+    Rectangle {
+        x: 0; y: 0; width: 100%; height: 100%;
+        background: #05030ab8;
+        opacity: root.record-open ? 1 : 0;
+        visible: root.record-open || self.opacity > 0.01;
+        z: 40;
+        animate opacity { duration: 240ms; }
+        Glass {
+            width: min(420px, root.width - 28px);
+            height: self.preferred-height;
+            x: (root.width - self.width) / 2;
+            y: root.record-open ? (root.height - self.height) / 2 : (root.height - self.height) / 2 + 60px;
+            opacity: root.record-open ? 1 : 0;
+            visible: root.record-open || self.opacity > 0.01;
+            animate y, opacity { duration: 300ms; easing: cubic-bezier(0.2, 0.9, 0.2, 1); }
+            VerticalLayout {
+                padding: 22px;
+                spacing: 14px;
+                Label { text: "Video note"; font-size: 21px; font-weight: 800; horizontal-alignment: center; }
+                HorizontalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: root.narrow ? 200px : 240px;
+                        height: self.width;
+                        border-radius: self.width / 2;
+                        clip: true;
+                        background: #0b0714;
+                        border-width: 3px;
+                        border-color: Theme.primary;
+                        drop-shadow-blur: 30px;
+                        drop-shadow-color: #7c5cff77;
+                        if root.has-record-video: Image { source: root.record-video; width: 100%; height: 100%; image-fit: cover; }
+                        if !root.has-record-video: Label { text: "Camera is starting…"; color: Theme.muted; horizontal-alignment: center; vertical-alignment: center; }
+                    }
+                }
+                HorizontalLayout {
+                    alignment: center;
+                    spacing: 8px;
+                    PulseDot { on: root.record-open && Math.mod(root.record-ticks, 2) == 0; y: 5px; }
+                    Label {
+                        text: "Recording " + (root.record-ticks / 4) + "s / 15s";
+                        font-weight: 600;
+                        color: Theme.text;
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 10px;
+                    Button { label: "Cancel"; horizontal-stretch: 1; clicked => { root.record-cancel(); } }
+                    Button { label: "Stop & send"; primary: true; horizontal-stretch: 1; clicked => { root.record-stop(); } }
+                }
+            }
+        }
+    }
+
+    // ---- Floating note player ----
+    if root.note-playing != 0: Glass {
+        x: (root.width - self.width) / 2;
+        y: root.height - self.height - 22px;
+        width: min(340px, root.width - 28px);
+        height: self.preferred-height;
+        z: 45;
+        VerticalLayout {
+            padding: 12px;
+            spacing: 8px;
+            HorizontalLayout {
+                spacing: 12px;
+                Rectangle {
+                    width: 84px;
+                    height: 84px;
+                    border-radius: 42px;
+                    clip: true;
+                    background: #0b0714;
+                    border-width: 2px;
+                    border-color: Theme.accent;
+                    Image { source: root.note-video; width: 100%; height: 100%; image-fit: cover; }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 8px;
+                    Label { text: "Playing video note"; font-weight: 700; font-size: 13px; }
+                    Rectangle {
+                        height: 6px;
+                        border-radius: 3px;
+                        background: #ffffff1f;
+                        Rectangle {
+                            width: parent.width * root.note-progress;
+                            height: 6px;
+                            border-radius: 3px;
+                            background: Theme.brand;
+                            animate width { duration: 140ms; }
+                        }
+                    }
+                    Button { label: "Stop"; clicked => { root.stop-note(); } }
+                }
+            }
+        }
+    }
+
+    // ---- Full-screen photo viewer ----
+    Rectangle {
+        x: 0; y: 0; width: 100%; height: 100%;
+        background: #05030ae6;
+        opacity: root.viewer-open ? 1 : 0;
+        visible: root.viewer-open || self.opacity > 0.01;
+        z: 60;
+        animate opacity { duration: 220ms; }
+        TouchArea { enabled: root.viewer-open; clicked => { root.viewer-open = false; } }
+        Image {
+            source: root.viewer-image;
+            x: (root.width - self.width) / 2;
+            y: 52px;
+            width: min(root.width - 40px, 1200px);
+            height: root.height - 84px;
+            image-fit: contain;
+        }
+        Button { x: root.width - 72px; y: 14px; label: "✕"; clicked => { root.viewer-open = false; } }
+    }
+
+    // ---- Devices & screen sharing ----
     if root.devices-open && root.call-status != "Incoming call": Rectangle {
-        background: #00000080;
+        x: 0; y: 0; width: 100%; height: 100%;
+        background: #05030a99;
+        z: 20;
         TouchArea { clicked => { root.devices-open = false; } }
         Glass {
-            width: min(460px, root.width - 32px);
-            height: self.preferred-height;
+            x: (root.width - self.width) / 2;
+            y: (root.height - self.height) / 2;
+            width: min(470px, root.width - 28px);
+            height: min(self.preferred-height, root.height - 28px);
             VerticalLayout {
                 padding: 20px;
                 spacing: 12px;
                 HorizontalLayout {
-                    Label { text: "Devices & screen sharing"; font-size: 18px; font-weight: 700; horizontal-stretch: 1; }
+                    Label { text: "Devices & screen sharing"; font-size: 19px; font-weight: 800; horizontal-stretch: 1; }
                     Button { label: "↻"; clicked => { root.refresh-devices(); } }
                     Button { label: "✕"; clicked => { root.devices-open = false; } }
                 }
                 if root.has-local-preview: Rectangle {
                     height: min(210px, root.height * 0.3);
-                    border-radius: 14px;
+                    border-radius: 18px;
                     clip: true;
                     background: #000000;
                     Image { source: root.local-video; width: 100%; height: 100%; image-fit: contain; }
                 }
                 if root.call-note != "": Label {
                     text: root.call-note;
-                    color: #ffb86b;
+                    color: Theme.warning;
                     font-size: 12px;
                     wrap: word-wrap;
                 }
@@ -317,16 +741,20 @@ export component MainWindow inherits Window {
         }
     }
 
-    // Incoming call and active call overlay.
+    // ---- Incoming call and active call ----
     if root.call-status != "" && (!root.devices-open || root.call-status == "Incoming call"): Rectangle {
-        background: #000000b0;
+        x: 0; y: 0; width: 100%; height: 100%;
+        background: #05030ab8;
+        z: 30;
         if root.call-status == "Incoming call": Glass {
-            width: min(380px, root.width - 32px);
+            x: (root.width - self.width) / 2;
+            y: (root.height - self.height) / 2;
+            width: min(380px, root.width - 28px);
             height: self.preferred-height;
             VerticalLayout {
                 padding: 24px;
                 spacing: 14px;
-                Label { text: "Incoming call"; font-size: 20px; font-weight: 700; horizontal-alignment: center; }
+                Label { text: "Incoming call"; font-size: 21px; font-weight: 800; horizontal-alignment: center; }
                 Label { text: "@" + root.call-peer; color: Theme.primary; horizontal-alignment: center; }
                 HorizontalLayout {
                     spacing: 10px;
@@ -336,8 +764,10 @@ export component MainWindow inherits Window {
             }
         }
         if root.call-status != "Incoming call": Glass {
-            width: min(760px, root.width - 28px);
-            height: min(560px, root.height - 28px);
+            x: (root.width - self.width) / 2;
+            y: (root.height - self.height) / 2;
+            width: min(780px, root.width - 24px);
+            height: min(580px, root.height - 24px);
             VerticalLayout {
                 padding: 14px;
                 spacing: 10px;
@@ -345,17 +775,17 @@ export component MainWindow inherits Window {
                     spacing: 10px;
                     Label { text: root.call-status + (root.call-peer != "" ? " · @" + root.call-peer : ""); font-size: 16px; font-weight: 700; horizontal-stretch: 1; overflow: elide; }
                     Button { label: "⚙"; clicked => { root.refresh-devices(); root.devices-open = true; } }
-                    Button { label: "End"; clicked => { root.call-end(); } }
+                    Button { label: "End"; danger: true; clicked => { root.call-end(); } }
                 }
                 if root.call-note != "": Label {
                     text: root.call-note;
-                    color: #ffb86b;
+                    color: Theme.warning;
                     font-size: 12px;
                     wrap: word-wrap;
                 }
                 Rectangle {
                     vertical-stretch: 1;
-                    border-radius: 16px;
+                    border-radius: 20px;
                     clip: true;
                     background: #06040c;
                     if root.has-remote-video: Image { source: root.remote-video; width: 100%; height: 100%; image-fit: contain; }
@@ -368,11 +798,11 @@ export component MainWindow inherits Window {
                         }
                     }
                     if root.has-local-preview: Rectangle {
-                        x: parent.width - 156px;
-                        y: parent.height - 96px;
-                        width: 144px;
-                        height: 84px;
-                        border-radius: 10px;
+                        x: parent.width - 160px;
+                        y: parent.height - 100px;
+                        width: 146px;
+                        height: 86px;
+                        border-radius: 14px;
                         border-width: 1px;
                         border-color: Theme.border;
                         clip: true;
@@ -395,6 +825,302 @@ export component MainWindow inherits Window {
                         model: root.video-sources;
                         current-index <=> root.source-index;
                         selected => { root.select-source(root.source-index); }
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- Sticker store & my packs (slides in from the right) ----
+    Rectangle {
+        x: 0; y: 0; width: 100%; height: 100%;
+        background: #05030ad1;
+        opacity: root.store-open ? 1 : 0;
+        visible: root.store-open || self.opacity > 0.01;
+        z: 50;
+        animate opacity { duration: 280ms; }
+        TouchArea { enabled: root.store-open; clicked => { root.store-open = false; } }
+    }
+    Glass {
+        z: 51;
+        x: root.store-open ? max(12px, root.width - self.width - 14px) : root.width + 30px;
+        y: 14px;
+        width: min(780px, root.width - 24px);
+        height: root.height - 28px;
+        visible: root.store-open || self.x < root.width;
+        animate x { duration: 360ms; easing: cubic-bezier(0.2, 0.9, 0.15, 1); }
+        VerticalLayout {
+            padding: 18px;
+            spacing: 12px;
+            HorizontalLayout {
+                spacing: 8px;
+                Label { text: "Sticker store"; font-size: 22px; font-weight: 800; horizontal-stretch: 1; overflow: elide; }
+                Button { label: "Store"; active: root.store-tab == 0; clicked => { root.store-tab = 0; } }
+                Button { label: "My packs"; active: root.store-tab == 1; clicked => { root.store-tab = 1; } }
+                Button { label: "↻"; clicked => { root.store-refresh(); } }
+                Button { label: "✕"; clicked => { root.store-open = false; } }
+            }
+            HorizontalLayout {
+                vertical-stretch: 1;
+                spacing: 12px;
+
+                // Pack list + create form.
+                VerticalLayout {
+                    width: root.narrow ? 136px : 280px;
+                    spacing: 8px;
+                    if root.store-tab == 0: ListView {
+                        vertical-stretch: 1;
+                        for p in root.store-packs: Rectangle {
+                            height: 68px;
+                            border-radius: 18px;
+                            background: p.id == root.selected-pack-id ? Theme.soft : prow-store.has-hover ? Theme.field : transparent;
+                            animate background { duration: 180ms; }
+                            HorizontalLayout {
+                                padding: 8px;
+                                spacing: 10px;
+                                Rectangle {
+                                    width: 48px;
+                                    height: 48px;
+                                    border-radius: 15px;
+                                    background: Theme.field;
+                                    clip: true;
+                                    if p.has-cover: Image { source: p.cover; width: 100%; height: 100%; image-fit: contain; }
+                                    if !p.has-cover: Label { text: "🧩"; horizontal-alignment: center; vertical-alignment: center; }
+                                }
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    Label { text: p.title; font-weight: 700; overflow: elide; }
+                                    Label { text: "@" + p.author + (p.installed ? " · installed" : ""); color: Theme.muted; font-size: 11px; overflow: elide; }
+                                }
+                            }
+                            prow-store := TouchArea { clicked => { root.selected-pack-id = p.id; root.open-pack(p.id); } }
+                        }
+                    }
+                    if root.store-tab == 1: ListView {
+                        vertical-stretch: 1;
+                        for p in root.my-packs: Rectangle {
+                            height: 68px;
+                            border-radius: 18px;
+                            background: p.id == root.selected-pack-id ? Theme.soft : prow-mine.has-hover ? Theme.field : transparent;
+                            animate background { duration: 180ms; }
+                            HorizontalLayout {
+                                padding: 8px;
+                                spacing: 10px;
+                                Rectangle {
+                                    width: 48px;
+                                    height: 48px;
+                                    border-radius: 15px;
+                                    background: Theme.field;
+                                    clip: true;
+                                    if p.has-cover: Image { source: p.cover; width: 100%; height: 100%; image-fit: contain; }
+                                    if !p.has-cover: Label { text: "🧩"; horizontal-alignment: center; vertical-alignment: center; }
+                                }
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    Label { text: p.title; font-weight: 700; overflow: elide; }
+                                    Label { text: p.published ? "Published" : "Draft"; color: p.published ? Theme.accent : Theme.muted; font-size: 11px; overflow: elide; }
+                                }
+                            }
+                            prow-mine := TouchArea { clicked => { root.selected-pack-id = p.id; root.open-pack(p.id); } }
+                        }
+                    }
+                    if root.store-tab == 0 && root.store-packs.length == 0: Label {
+                        text: "The store is empty. Create the first pack in My packs!";
+                        color: Theme.muted;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+                    if root.store-tab == 1: VerticalLayout {
+                        spacing: 6px;
+                        Field { placeholder: "Pack title"; text <=> root.new-pack-title; }
+                        Field { placeholder: "Description (optional)"; text <=> root.new-pack-desc; }
+                        Button {
+                            label: "Create pack";
+                            primary: true;
+                            clicked => {
+                                root.create-pack(root.new-pack-title, root.new-pack-desc);
+                                root.new-pack-title = "";
+                                root.new-pack-desc = "";
+                            }
+                        }
+                    }
+                }
+
+                // Pack detail.
+                Rectangle {
+                    horizontal-stretch: 1;
+                    border-radius: 22px;
+                    background: Theme.field;
+                    border-width: 1px;
+                    border-color: Theme.hairline;
+                    VerticalLayout {
+                        padding: 14px;
+                        spacing: 10px;
+                        if root.selected-pack-id == 0: VerticalLayout {
+                            alignment: center;
+                            Label { text: "Pick a pack to see its stickers"; color: Theme.muted; horizontal-alignment: center; wrap: word-wrap; }
+                        }
+                        if root.selected-pack-id != 0: VerticalLayout {
+                            spacing: 10px;
+                            Label { text: root.selected-pack-title; font-size: 19px; font-weight: 800; wrap: word-wrap; }
+                            Label { text: "by @" + root.selected-pack-author + (root.selected-pack-mine && !root.selected-pack-published ? " · draft" : ""); color: Theme.muted; font-size: 12px; }
+                            if root.selected-pack-desc != "": Label { text: root.selected-pack-desc; color: Theme.muted; font-size: 13px; wrap: word-wrap; }
+                            if root.pack-stickers.length == 0: Label { text: "No stickers in this pack yet."; color: Theme.muted; font-size: 13px; wrap: word-wrap; }
+                            if root.pack-stickers.length > 0: Flickable {
+                                height: 112px;
+                                content-width: root.pack-stickers.length * 104px;
+                                content-height: 112px;
+                                HorizontalLayout {
+                                    x: 0;
+                                    y: 0;
+                                    height: 108px;
+                                    width: root.pack-stickers.length * 104px;
+                                    spacing: 8px;
+                                    for s in root.pack-stickers: Rectangle {
+                                        width: 96px;
+                                        height: 96px;
+                                        border-radius: 24px;
+                                        background: #0b0714a6;
+                                        border-width: 1px;
+                                        border-color: Theme.hairline;
+                                        if s.has-image: Image { source: s.image; width: 82px; height: 82px; x: 7px; y: 7px; image-fit: contain; }
+                                        if !s.has-image: Label { text: "😀"; horizontal-alignment: center; vertical-alignment: center; font-size: 28px; }
+                                        if root.selected-pack-mine: Rectangle {
+                                            x: parent.width - 26px;
+                                            y: 2px;
+                                            width: 24px;
+                                            height: 24px;
+                                            border-radius: 12px;
+                                            background: #000000b0;
+                                            border-width: 1px;
+                                            border-color: #ffffff30;
+                                            Label { text: "✕"; color: white; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+                                            TouchArea { clicked => { root.delete-sticker(s.id); } }
+                                        }
+                                    }
+                                }
+                            }
+                            if root.selected-pack-mine: VerticalLayout {
+                                spacing: 8px;
+                                Button { label: "✏  Add sticker from photo"; primary: true; clicked => { root.editor-begin(root.selected-pack-id); } }
+                                Button {
+                                    label: root.selected-pack-published ? "Unpublish pack" : "Publish to store";
+                                    active: root.selected-pack-published;
+                                    clicked => { root.toggle-publish(root.selected-pack-id); }
+                                }
+                                Button { label: "Delete pack"; danger: true; clicked => { root.delete-pack(root.selected-pack-id); } }
+                            }
+                            if !root.selected-pack-mine && root.selected-pack-installed: VerticalLayout {
+                                spacing: 8px;
+                                Label { text: "Installed — available in the sticker strip in chats."; color: Theme.accent; font-size: 12px; wrap: word-wrap; }
+                                Button { label: "Remove pack"; danger: true; clicked => { root.uninstall-pack(root.selected-pack-id); } }
+                            }
+                            if !root.selected-pack-mine && !root.selected-pack-installed: VerticalLayout {
+                                spacing: 8px;
+                                Button { label: "Install to my stickers"; primary: true; clicked => { root.install-pack(root.selected-pack-id); } }
+                            }
+                        }
+                        Label {
+                            text: "Media is stored in the public kikya-media bucket: anyone with the image link can view it.";
+                            color: Theme.muted;
+                            font-size: 10px;
+                            wrap: word-wrap;
+                            vertical-stretch: 1;
+                            vertical-alignment: bottom;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- Sticker editor ----
+    Rectangle {
+        x: 0; y: 0; width: 100%; height: 100%;
+        background: #05030ac7;
+        opacity: root.editor-open ? 1 : 0;
+        visible: root.editor-open || self.opacity > 0.01;
+        z: 60;
+        animate opacity { duration: 240ms; }
+        TouchArea { enabled: root.editor-open; clicked => { root.editor-close(); } }
+        Glass {
+            x: (root.width - self.width) / 2;
+            y: root.editor-open ? (root.height - self.height) / 2 : (root.height - self.height) / 2 + 60px;
+            width: min(680px, root.width - 24px);
+            height: self.preferred-height;
+            opacity: root.editor-open ? 1 : 0;
+            visible: root.editor-open || self.opacity > 0.01;
+            animate y, opacity { duration: 300ms; easing: cubic-bezier(0.2, 0.9, 0.2, 1); }
+            VerticalLayout {
+                padding: 18px;
+                spacing: 12px;
+                HorizontalLayout {
+                    Label { text: "Sticker editor"; font-size: 21px; font-weight: 800; horizontal-stretch: 1; }
+                    Button { label: "✕"; clicked => { root.editor-close(); } }
+                }
+                HorizontalLayout {
+                    spacing: 14px;
+                    Checker {
+                        width: root.narrow ? 150px : 250px;
+                        height: self.width;
+                        y: 0px;
+                        if root.editor-has-source: Image { source: root.editor-image; width: 100%; height: 100%; image-fit: contain; }
+                        if !root.editor-has-source: VerticalLayout {
+                            alignment: center;
+                            Label { text: "Photo → sticker\nZoom, remove background,\nadd outline or a circle"; color: Theme.muted; font-size: 12px; horizontal-alignment: center; wrap: word-wrap; }
+                        }
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 8px;
+                        Button { label: root.editor-has-source ? "Choose another photo" : "1. Choose photo"; primary: !root.editor-has-source; clicked => { root.editor-pick(); } }
+                        Label { text: "Background removal"; color: Theme.muted; font-size: 12px; }
+                        Slider {
+                            minimum: 0;
+                            maximum: 100;
+                            value <=> root.editor-bg;
+                            changed(v) => { root.editor-preview(v, root.editor-zoom, root.editor-outline, root.editor-circle); }
+                        }
+                        Label { text: "Zoom"; color: Theme.muted; font-size: 12px; }
+                        Slider {
+                            minimum: 100;
+                            maximum: 300;
+                            value <=> root.editor-zoom;
+                            changed(v) => { root.editor-preview(root.editor-bg, v, root.editor-outline, root.editor-circle); }
+                        }
+                        Label { text: "White outline"; color: Theme.muted; font-size: 12px; }
+                        Slider {
+                            minimum: 0;
+                            maximum: 10;
+                            value <=> root.editor-outline;
+                            changed(v) => { root.editor-preview(root.editor-bg, root.editor-zoom, v, root.editor-circle); }
+                        }
+                        Button {
+                            label: root.editor-circle ? "Circle mask: on" : "Circle mask: off";
+                            active: root.editor-circle;
+                            clicked => {
+                                root.editor-circle = !root.editor-circle;
+                                root.editor-preview(root.editor-bg, root.editor-zoom, root.editor-outline, root.editor-circle);
+                            }
+                        }
+                        Field { placeholder: "Emoji label (optional)"; text <=> root.editor-emoji; }
+                    }
+                }
+                Label {
+                    text: "Saved as a 512×512 transparent PNG in your pack. Tip: raise background removal when the photo has a plain wall or backdrop.";
+                    color: Theme.muted;
+                    font-size: 11px;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    spacing: 10px;
+                    Button { label: "Cancel"; horizontal-stretch: 1; clicked => { root.editor-close(); } }
+                    Button {
+                        label: "Save to pack";
+                        primary: true;
+                        enabled: root.editor-has-source;
+                        horizontal-stretch: 1;
+                        clicked => { root.editor-save(root.editor-emoji); }
                     }
                 }
             }

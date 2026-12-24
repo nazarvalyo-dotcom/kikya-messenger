@@ -3,15 +3,27 @@ create table if not exists public.profiles (
   id uuid primary key references auth.users on delete cascade,
   username text not null unique check (username ~ '^[a-z0-9_]{3,20}$')
 );
+
+-- Messages: text, photo, video_note or sticker.
 create table if not exists public.messages (
   id bigint generated always as identity primary key,
   sender uuid not null default auth.uid() references public.profiles on delete cascade,
   recipient uuid not null references public.profiles on delete cascade,
-  body text not null check (char_length(body) between 1 and 4000),
+  body text not null default '' check (char_length(body) <= 4000),
+  kind text not null default 'text',
+  media_url text,
+  meta jsonb not null default '{}'::jsonb,
   created_at timestamptz not null default now()
 );
+alter table public.messages add column if not exists kind text not null default 'text';
+alter table public.messages add column if not exists media_url text;
+alter table public.messages add column if not exists meta jsonb not null default '{}'::jsonb;
+alter table public.messages alter column body set default '';
+alter table public.messages drop constraint if exists messages_body_check;
+alter table public.messages add constraint messages_body_check check (char_length(body) <= 4000);
 create index if not exists messages_sender_idx on public.messages (sender, id);
 create index if not exists messages_recipient_idx on public.messages (recipient, id);
+
 create table if not exists public.call_signals (
   id bigint generated always as identity primary key,
   call_id uuid not null,
@@ -23,9 +35,43 @@ create table if not exists public.call_signals (
 );
 create index if not exists call_signals_to_idx on public.call_signals (to_user, id);
 
+-- Sticker packs created by users, their stickers, and each user's installed packs (the store).
+create table if not exists public.sticker_packs (
+  id bigint generated always as identity primary key,
+  owner uuid not null default auth.uid() references public.profiles on delete cascade,
+  title text not null check (char_length(title) between 1 and 40),
+  description text not null default '' check (char_length(description) <= 160),
+  cover_url text,
+  published boolean not null default false,
+  created_at timestamptz not null default now()
+);
+create index if not exists sticker_packs_owner_idx on public.sticker_packs (owner, id);
+create index if not exists sticker_packs_published_idx on public.sticker_packs (published, id);
+
+create table if not exists public.stickers (
+  id bigint generated always as identity primary key,
+  pack_id bigint not null references public.sticker_packs on delete cascade,
+  image_url text not null,
+  emoji text not null default '' check (char_length(emoji) <= 16),
+  position int not null default 0,
+  created_at timestamptz not null default now()
+);
+create index if not exists stickers_pack_idx on public.stickers (pack_id, position, id);
+
+create table if not exists public.installed_packs (
+  user_id uuid not null default auth.uid() references public.profiles on delete cascade,
+  pack_id bigint not null references public.sticker_packs on delete cascade,
+  installed_at timestamptz not null default now(),
+  primary key (user_id, pack_id)
+);
+
 alter table public.profiles enable row level security;
 alter table public.messages enable row level security;
 alter table public.call_signals enable row level security;
+alter table public.sticker_packs enable row level security;
+alter table public.stickers enable row level security;
+alter table public.installed_packs enable row level security;
+
 drop policy if exists "signed-in users find profiles" on public.profiles;
 create policy "signed-in users find profiles" on public.profiles for select to authenticated using (true);
 drop policy if exists "read own conversations" on public.messages;
@@ -44,11 +90,57 @@ drop policy if exists "delete own call signals" on public.call_signals;
 create policy "delete own call signals" on public.call_signals for delete to authenticated
   using (from_user = auth.uid());
 
+-- Sticker packs: everyone signed in sees published packs (the store) and their own packs.
+drop policy if exists "read sticker packs" on public.sticker_packs;
+create policy "read sticker packs" on public.sticker_packs for select to authenticated
+  using (published or owner = auth.uid());
+drop policy if exists "create own sticker packs" on public.sticker_packs;
+create policy "create own sticker packs" on public.sticker_packs for insert to authenticated
+  with check (owner = auth.uid());
+drop policy if exists "update own sticker packs" on public.sticker_packs;
+create policy "update own sticker packs" on public.sticker_packs for update to authenticated
+  using (owner = auth.uid()) with check (owner = auth.uid());
+drop policy if exists "delete own sticker packs" on public.sticker_packs;
+create policy "delete own sticker packs" on public.sticker_packs for delete to authenticated
+  using (owner = auth.uid());
+
+drop policy if exists "read stickers" on public.stickers;
+create policy "read stickers" on public.stickers for select to authenticated
+  using (exists (
+    select 1 from public.sticker_packs p
+    where p.id = pack_id and (p.published or p.owner = auth.uid())
+  ));
+drop policy if exists "add own stickers" on public.stickers;
+create policy "add own stickers" on public.stickers for insert to authenticated
+  with check (exists (
+    select 1 from public.sticker_packs p where p.id = pack_id and p.owner = auth.uid()
+  ));
+drop policy if exists "update own stickers" on public.stickers;
+create policy "update own stickers" on public.stickers for update to authenticated
+  using (exists (select 1 from public.sticker_packs p where p.id = pack_id and p.owner = auth.uid()))
+  with check (exists (select 1 from public.sticker_packs p where p.id = pack_id and p.owner = auth.uid()));
+drop policy if exists "delete own stickers" on public.stickers;
+create policy "delete own stickers" on public.stickers for delete to authenticated
+  using (exists (select 1 from public.sticker_packs p where p.id = pack_id and p.owner = auth.uid()));
+
+drop policy if exists "read own installed packs" on public.installed_packs;
+create policy "read own installed packs" on public.installed_packs for select to authenticated
+  using (user_id = auth.uid());
+drop policy if exists "install packs for self" on public.installed_packs;
+create policy "install packs for self" on public.installed_packs for insert to authenticated
+  with check (user_id = auth.uid());
+drop policy if exists "uninstall own packs" on public.installed_packs;
+create policy "uninstall own packs" on public.installed_packs for delete to authenticated
+  using (user_id = auth.uid());
+
 -- Table privileges; row level security above still limits which rows are visible.
 grant usage on schema public to authenticated;
 grant select on public.profiles to authenticated;
 grant select, insert on public.messages to authenticated;
 grant select, insert, delete on public.call_signals to authenticated;
+grant select, insert, update, delete on public.sticker_packs to authenticated;
+grant select, insert, update, delete on public.stickers to authenticated;
+grant select, insert, delete on public.installed_packs to authenticated;
 
 create or replace function public.create_profile() returns trigger
 language plpgsql security definer set search_path = '' as $$
@@ -69,4 +161,25 @@ do $$
 begin
   alter publication supabase_realtime add table public.call_signals;
 exception when duplicate_object then null;
+end $$;
+
+-- Public Storage bucket for chat photos, video notes and sticker images.
+-- Anyone with the object URL can view media; uploading requires a signed-in account.
+do $$
+begin
+  insert into storage.buckets (id, name, public)
+  values ('kikya-media', 'kikya-media', true)
+  on conflict (id) do update set public = true;
+
+  drop policy if exists "kikya media read" on storage.objects;
+  create policy "kikya media read" on storage.objects for select to authenticated, anon
+    using (bucket_id = 'kikya-media');
+  drop policy if exists "kikya media upload" on storage.objects;
+  create policy "kikya media upload" on storage.objects for insert to authenticated
+    with check (bucket_id = 'kikya-media');
+  drop policy if exists "kikya media update" on storage.objects;
+  create policy "kikya media update" on storage.objects for update to authenticated
+    using (bucket_id = 'kikya-media') with check (bucket_id = 'kikya-media');
+exception when others then
+  raise notice 'Storage setup skipped (create the kikya-media bucket manually if needed): %', sqlerrm;
 end $$;

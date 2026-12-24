@@ -1,25 +1,51 @@
-// Kikya design system: deep violet, glass panels, soft gradients.
+// Kikya design system: liquid glass — layered translucency, specular edges, soft colored glow,
+// animated ambient light and springy controls. (Slint has no real backdrop blur; the glass is
+// built from layered gradients, highlights, borders and shadows.)
 export global Theme {
     in-out property <bool> dark: true;
-    out property <color> primary: dark ? #b8a6ff : #6342e0;
-    out property <color> surface: dark ? #0b0714 : #f3efff;
-    out property <color> text: dark ? #f3f0fb : #1c1530;
-    out property <color> muted: dark ? #9d95b5 : #6a6283;
-    out property <color> glass: dark ? #1d1630cc : #ffffffcc;
-    out property <color> border: dark ? #ffffff1a : #5a3cc826;
-    out property <color> field: dark ? #ffffff0d : #5a3cc812;
+    out property <color> primary: dark ? #c4b5fd : #6d3cf5;
+    out property <color> accent: dark ? #7dd3fc : #2563eb;
+    out property <color> surface: dark ? #070510 : #eef0ff;
+    out property <color> text: dark ? #f5f3ff : #120c24;
+    out property <color> muted: dark ? #a7a1c2 : #6b6488;
+    out property <color> glass: dark ? #1b1633b8 : #ffffffc4;
+    out property <color> glass-strong: dark ? #221b40e6 : #fffffff2;
+    out property <color> border: dark ? #ffffff26 : #ffffffd9;
+    out property <color> hairline: dark ? #ffffff14 : #ffffffb8;
+    out property <color> field: dark ? #ffffff0f : #5a3cc812;
+    out property <color> danger: #ff5c7c;
+    out property <color> warning: #ffb86b;
     out property <color> soft: primary.with-alpha(0.16);
-    out property <brush> brand: @linear-gradient(135deg, #9a3bfa 0%, #6d3cf5 60%, #6f6bff 100%);
+    out property <brush> brand: @linear-gradient(135deg, #a855f7 0%, #6d5cff 52%, #38bdf8 100%);
+    out property <brush> sheen: @linear-gradient(155deg, #ffffff30 0%, #ffffff10 18%, #ffffff00 46%, #ffffff00 74%, #ffffff0e 100%);
 }
 
 export component Glass inherits Rectangle {
     background: Theme.glass;
     border-width: 1px;
     border-color: Theme.border;
-    border-radius: 22px;
-    drop-shadow-blur: 32px;
-    drop-shadow-color: #00000052;
-    drop-shadow-offset-y: 10px;
+    border-radius: 26px;
+    drop-shadow-blur: 42px;
+    drop-shadow-color: #00000066;
+    drop-shadow-offset-y: 14px;
+    // Liquid sheen across the surface.
+    Rectangle { border-radius: parent.border-radius; background: Theme.sheen; }
+    // Top specular highlight.
+    Rectangle {
+        x: 22px;
+        y: 0px;
+        width: max(0px, parent.width - 44px);
+        height: 1px;
+        background: @linear-gradient(90deg, #ffffff00 0%, #ffffff70 25%, #ffffffa8 50%, #ffffff70 75%, #ffffff00 100%);
+    }
+    // Subtle iridescent inner glow along the bottom edge.
+    Rectangle {
+        x: 18px;
+        y: parent.height - 1px;
+        width: max(0px, parent.width - 36px);
+        height: 1px;
+        background: @linear-gradient(90deg, #a855f700 0%, #a855f799 50%, #38bdf800 100%);
+    }
 }
 
 export component Label inherits Text {
@@ -34,28 +60,38 @@ export component Avatar inherits Rectangle {
     height: 44px;
     border-radius: self.width / 2;
     background: Theme.brand;
+    border-width: 1px;
+    border-color: #ffffff38;
+    drop-shadow-blur: 16px;
+    drop-shadow-color: #7c5cff66;
+    drop-shadow-offset-y: 5px;
     Label { text: initial; color: white; font-size: 18px; font-weight: 700; horizontal-alignment: center; }
 }
 
 export component Button inherits Rectangle {
     in property <string> label;
     in property <bool> primary;
+    in property <bool> danger;
+    in property <bool> active;
     in property <bool> enabled: true;
     callback clicked;
     height: 42px;
-    min-width: max(42px, caption.preferred-width + 28px);
-    border-radius: 14px;
-    background: primary ? Theme.brand : touch.has-hover || focus.has-focus ? Theme.soft : transparent;
-    border-width: focus.has-focus ? 2px : 0px;
-    border-color: Theme.primary;
-    opacity: !enabled ? 0.5 : touch.pressed ? 0.8 : 1;
-    animate opacity, background { duration: 160ms; }
+    min-width: max(42px, caption.preferred-width + 30px);
+    border-radius: 16px;
+    background: primary ? Theme.brand : danger ? #ff5c7c24 : touch.has-hover || active ? Theme.soft : Theme.field;
+    border-width: 1px;
+    border-color: primary ? #ffffff45 : active ? Theme.primary.with-alpha(0.55) : Theme.hairline;
+    drop-shadow-blur: primary ? 20px : 0px;
+    drop-shadow-color: #7c5cff66;
+    drop-shadow-offset-y: primary ? 6px : 0px;
+    opacity: !enabled ? 0.45 : touch.pressed ? 0.76 : 1;
+    animate opacity, background, border-color, drop-shadow-blur { duration: 190ms; easing: ease-out; }
     accessible-role: button;
     accessible-label: label;
     accessible-action-default => { if enabled { clicked(); } }
     caption := Label {
         text: label;
-        color: primary ? white : Theme.primary;
+        color: primary ? white : danger ? Theme.danger : active ? Theme.primary : Theme.text;
         font-weight: 600;
         horizontal-alignment: center;
     }
@@ -74,12 +110,14 @@ export component Field inherits Rectangle {
     in property <bool> secret;
     in-out property <string> text <=> input.text;
     callback accepted;
-    height: 46px;
-    border-radius: 14px;
+    height: 44px;
+    border-radius: 16px;
     background: Theme.field;
     border-width: 1px;
-    border-color: input.has-focus ? Theme.primary : Theme.border;
-    animate border-color { duration: 160ms; }
+    border-color: input.has-focus ? Theme.primary : Theme.hairline;
+    drop-shadow-blur: input.has-focus ? 16px : 0px;
+    drop-shadow-color: #7c5cff55;
+    animate border-color, drop-shadow-blur { duration: 200ms; }
     Rectangle {
         x: 14px;
         width: parent.width - 28px;
@@ -95,4 +133,12 @@ export component Field inherits Rectangle {
             accepted => { root.accepted(); }
         }
     }
+}
+
+// Checkerboard tile used behind sticker previews to show transparency.
+export component Checker inherits Rectangle {
+    clip: true;
+    border-radius: 22px;
+    background: #141024;
+    Rectangle { x: 0; y: 0; width: 100%; height: 100%; background: @linear-gradient(45deg, #ffffff0a 0%, #ffffff00 50%, #ffffff08 100%); }
 }
