@@ -327,7 +327,7 @@ export component MainWindow inherits Window {
                     VerticalLayout {
                         horizontal-stretch: 1;
                         Label { text: "@" + root.peer-name; font-size: 16px; font-weight: 700; overflow: elide; }
-                        Label { text: "Not end-to-end encrypted yet"; color: Theme.muted; font-size: 12px; overflow: elide; }
+                        Label { text: "🔒 New messages & media are end-to-end encrypted"; color: Theme.muted; font-size: 12px; overflow: elide; }
                     }
                     Button { label: "📞"; clicked => { root.call-start(false); } }
                     Button { label: "🎥"; clicked => { root.call-start(true); } }

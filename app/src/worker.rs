@@ -3,8 +3,11 @@ use crate::{call, media, notes, Bubble, Contact, MainWindow, PackItem, StickerIt
 use crate::media::RawImage;
 use chrono::{DateTime, Local, Utc};
 use image::RgbaImage;
-use kikya_core::{data_dir, realtime, Client, Config, Message, Profile, Result, Sticker, StickerPack};
-use serde_json::json;
+use kikya_core::{
+    crypto::{self, Identity},
+    data_dir, realtime, Client, Config, Message, Profile, Result, Sticker, StickerPack,
+};
+use serde_json::{json, Value};
 use slint::{ModelRc, SharedString, VecModel, Weak};
 use std::{
     collections::HashMap,
@@ -72,6 +75,16 @@ struct RecorderState {
     join: Option<thread::JoinHandle<()>>,
 }
 
+/// A message after decryption (or a legacy plaintext message), in the shape the UI needs.
+#[derive(Clone, Default)]
+struct Opened {
+    kind: String,
+    text: String,
+    url: Option<String>,
+    key: Option<String>,
+    meta: Value,
+}
+
 #[derive(Default)]
 struct State {
     contacts: Vec<Profile>,
@@ -90,6 +103,8 @@ struct State {
     record_peer: String,
     record_cancelled: bool,
     note_player: Option<(i64, Arc<AtomicBool>)>,
+    identity: Option<Identity>,
+    opened: HashMap<i64, Opened>,
 }
 
 #[derive(Clone)]
@@ -296,7 +311,7 @@ fn save_config(config: &Config) -> Result<()> {
 
 fn ensure_image(
     cache: &mut HashMap<String, Option<RawImage>>, config: &Config, url: &str,
-    max_side: u32, tx: &Sender<Cmd>,
+    max_side: u32, tx: &Sender<Cmd>, key: Option<String>,
 ) {
     if url.is_empty() || cache.contains_key(url) {
         return;
@@ -308,9 +323,117 @@ fn ensure_image(
     thread::spawn(move || {
         let image = kikya_core::fetch(&config, &url_owned)
             .ok()
-            .and_then(|bytes| media::decode_raw(&bytes, max_side));
+            .and_then(|bytes| match key {
+                Some(k) => crypto::open_blob(&bytes, &k).ok(),
+                None => Some(bytes),
+            })
+            .and_then(|plain| media::decode_raw(&plain, max_side));
         let _ = tx.send(Cmd::MediaReady { url: url_owned, image });
     });
+}
+
+/// Loads this device's encryption key and publishes its public half if the server does not have it.
+fn ensure_identity(client: &mut Client, state: &mut State) -> Result<()> {
+    if client.me.is_none() {
+        return Ok(());
+    }
+    if state.identity.is_none() {
+        state.identity = Some(Identity::load_or_create()?);
+    }
+    let pubkey = state.identity.as_ref().map(Identity::public_b64).unwrap_or_default();
+    let published = client.me.as_ref().and_then(|p| p.public_key.clone());
+    if published.as_deref() != Some(pubkey.as_str()) {
+        client.set_public_key(&pubkey)?;
+    }
+    Ok(())
+}
+
+/// Returns the peer's published encryption key, fetching the profile when it is unknown or stale.
+fn peer_key(client: &mut Client, state: &mut State, peer_id: &str) -> Result<String> {
+    let known = state
+        .contacts
+        .iter()
+        .find(|c| c.id == peer_id)
+        .and_then(|c| c.public_key.clone())
+        .filter(|k| !k.is_empty());
+    if let Some(key) = known {
+        return Ok(key);
+    }
+    let mut list = client.profiles(&[peer_id])?;
+    let Some(profile) = list.pop() else {
+        return Err("Contact profile is missing".into());
+    };
+    let key = profile.public_key.clone().filter(|k| !k.is_empty());
+    if let Some(existing) = state.contacts.iter_mut().find(|c| c.id == peer_id) {
+        *existing = profile;
+    } else {
+        state.contacts.push(profile);
+    }
+    key.ok_or_else(|| {
+        "This contact has not signed in with the protected version yet, so their encryption key is unknown. Ask them to sign in once.".into()
+    })
+}
+
+/// Seals a JSON payload end-to-end for `recipient` and stores only the ciphertext on the server.
+fn send_sealed(client: &mut Client, state: &mut State, recipient: &str, payload: Value) -> Result<()> {
+    let key = peer_key(client, state, recipient)?;
+    let identity = state.identity.as_ref().ok_or("Encryption key is not loaded")?;
+    let envelope = crypto::seal_envelope(identity, &key, &payload)?;
+    client.send_encrypted(recipient, &envelope)
+}
+
+fn opened_from_payload(v: &Value) -> Opened {
+    Opened {
+        kind: v["kind"].as_str().unwrap_or("text").to_owned(),
+        text: v["text"].as_str().unwrap_or("").to_owned(),
+        url: v["url"].as_str().filter(|u| !u.is_empty()).map(str::to_owned),
+        key: v["key"].as_str().filter(|k| !k.is_empty()).map(str::to_owned),
+        meta: v["meta"].clone(),
+    }
+}
+
+/// The decrypted view of a message: new `enc` envelopes are opened, legacy plaintext rows pass through.
+fn opened_for(state: &State, m: &Message) -> Opened {
+    if m.kind == "enc" {
+        if let Some(o) = state.opened.get(&m.id) {
+            return o.clone();
+        }
+        return Opened {
+            kind: "locked".into(),
+            text: "🔒 Encrypted message that cannot be decrypted on this device".into(),
+            ..Default::default()
+        };
+    }
+    Opened {
+        kind: if m.kind.is_empty() { "text".into() } else { m.kind.clone() },
+        text: m.body.clone(),
+        url: m.media_url.clone(),
+        key: None,
+        meta: m.meta.clone(),
+    }
+}
+
+/// Decrypts every encrypted message whose peer key is published and caches the result.
+fn decrypt_messages(me_id: &str, state: &mut State) {
+    let Some(identity) = state.identity.as_ref() else { return; };
+    for m in &state.messages {
+        if m.kind != "enc" || state.opened.contains_key(&m.id) {
+            continue;
+        }
+        let peer = m.peer(me_id);
+        let Some(pubkey) = state
+            .contacts
+            .iter()
+            .find(|c| c.id == peer)
+            .and_then(|c| c.public_key.clone())
+            .filter(|k| !k.is_empty())
+        else {
+            continue;
+        };
+        if let Ok(payload) = crypto::open_envelope(identity, &pubkey, &m.body) {
+            state.opened.insert(m.id, opened_from_payload(&payload));
+        }
+    }
 }
 
 fn stop_note(state: &mut State, ctx: &Ctx) {
@@ -353,7 +476,7 @@ fn refresh_packs(client: &mut Client, state: &mut State, ctx: &Ctx) -> Result<()
         .collect();
     let cfg = client.config.clone();
     for url in covers {
-        ensure_image(&mut state.cache, &cfg, &url, 160, &ctx.own);
+        ensure_image(&mut state.cache, &cfg, &url, 160, &ctx.own, None);
     }
 
     let own: Vec<i64> = state.my_packs.iter().map(|p| p.id).collect();
@@ -380,12 +503,12 @@ fn refresh_packs(client: &mut Client, state: &mut State, ctx: &Ctx) -> Result<()
         .map(|s| s.image_url.clone())
         .collect();
     for url in sticker_urls {
-        ensure_image(&mut state.cache, &cfg, &url, 160, &ctx.own);
+        ensure_image(&mut state.cache, &cfg, &url, 160, &ctx.own, None);
     }
     if let Some(list) = state.stickers.get(&state.selected_pack) {
         let urls: Vec<String> = list.iter().map(|s| s.image_url.clone()).collect();
         for url in urls {
-            ensure_image(&mut state.cache, &cfg, &url, 160, &ctx.own);
+            ensure_image(&mut state.cache, &cfg, &url, 160, &ctx.own, None);
         }
     }
     let known = |state: &State, id: i64| {
@@ -420,6 +543,7 @@ fn handle(
             *last_signal = -1;
             *state = State::default();
             calls.refresh();
+            ensure_identity(client, state)?;
             sync(client, state)?;
             refresh_packs(client, state, ctx)?;
             Ok(())
@@ -437,7 +561,11 @@ fn handle(
             Ok(())
         }
         Cmd::Send(text) => {
-            client.send(&state.open, &text)?;
+            let peer = state.open.clone();
+            if peer.is_empty() {
+                return Err("Select a chat first".into());
+            }
+            send_sealed(client, state, &peer, json!({"v": 1, "kind": "text", "text": text}))?;
             sync(client, state)
         }
         Cmd::Sync => {
@@ -447,6 +575,7 @@ fn handle(
             if *last_signal < 0 {
                 *last_signal = client.latest_signal_id().unwrap_or(0);
             }
+            ensure_identity(client, state)?;
             sync(client, state)?;
             if !state.packs_loaded {
                 refresh_packs(client, state, ctx)?;
@@ -546,8 +675,13 @@ fn handle(
                 let bytes = fs::read(&path).map_err(|e| e.to_string())?;
                 let prepared = media::prepare_photo(&bytes)?;
                 let me = client.me.as_ref().map(|p| p.id.clone()).ok_or("Please sign in")?;
-                let url = client.upload(&format!("photos/{me}/{}.jpg", call_id()), &prepared.bytes, "image/jpeg")?;
-                client.send_media(&state.open, "photo", "", &url, json!({"w": prepared.width, "h": prepared.height}))?;
+                let (sealed, key) = crypto::seal_blob(&prepared.bytes)?;
+                let url = client.upload(&format!("photos/{me}/{}.bin", call_id()), &sealed, "application/octet-stream")?;
+                let peer = state.open.clone();
+                send_sealed(client, state, &peer, json!({
+                    "v": 1, "kind": "photo", "text": "", "url": url, "key": key,
+                    "meta": {"w": prepared.width, "h": prepared.height},
+                }))?;
                 sync(client, state)
             }
         }
@@ -608,18 +742,21 @@ fn handle(
                 Ok(rec) if !cancelled && !state.record_peer.is_empty() => {
                     let me = client.me.as_ref().map(|p| p.id.clone()).ok_or("Please sign in")?;
                     let id = call_id();
-                    let thumb_url = if rec.thumb_jpeg.is_empty() {
-                        String::new()
-                    } else {
-                        client.upload(&format!("notes/{me}/{id}_thumb.jpg"), &rec.thumb_jpeg, "image/jpeg")?
-                    };
-                    let url = client.upload(&format!("notes/{me}/{id}.kykv"), &rec.bytes, "application/octet-stream")?;
                     let mut meta = json!({"w": rec.width, "h": rec.height, "dur_ms": rec.duration_ms});
-                    if !thumb_url.is_empty() {
+                    if !rec.thumb_jpeg.is_empty() {
+                        let (thumb_sealed, thumb_key) = crypto::seal_blob(&rec.thumb_jpeg)?;
+                        let thumb_url = client.upload(
+                            &format!("notes/{me}/{id}_thumb.bin"), &thumb_sealed, "application/octet-stream",
+                        )?;
                         meta["thumb"] = json!(thumb_url);
+                        meta["thumb_key"] = json!(thumb_key);
                     }
+                    let (sealed, key) = crypto::seal_blob(&rec.bytes)?;
+                    let url = client.upload(&format!("notes/{me}/{id}.bin"), &sealed, "application/octet-stream")?;
                     let peer = std::mem::take(&mut state.record_peer);
-                    client.send_media(&peer, "video_note", "", &url, meta)?;
+                    send_sealed(client, state, &peer, json!({
+                        "v": 1, "kind": "video_note", "text": "", "url": url, "key": key, "meta": meta,
+                    }))?;
                     sync(client, state)
                 }
                 Ok(_) => Ok(()),
@@ -629,10 +766,12 @@ fn handle(
         Cmd::PlayNote(id) => {
             stop_note(state, ctx);
             let Some(msg) = state.messages.iter().find(|m| m.id == id) else { return Ok(()); };
-            if msg.kind != "video_note" {
+            let op = opened_for(state, msg);
+            if op.kind != "video_note" {
                 return Ok(());
             }
-            let Some(url) = msg.media_url.clone() else { return Err("Video note has no media".into()); };
+            let Some(url) = op.url.clone() else { return Err("Video note has no media".into()); };
+            let key = op.key.clone();
             let stop = Arc::new(AtomicBool::new(false));
             state.note_player = Some((id, stop.clone()));
             ctx.live.note_progress.store(0, Ordering::Relaxed);
@@ -645,11 +784,15 @@ fn handle(
                 ui.set_note_progress(0.0);
             });
             thread::spawn(move || {
-                let error = match kikya_core::fetch(&config, &url) {
-                    Ok(bytes) => notes::play(&bytes, stop, frame, progress).err(),
-                    Err(e) => Some(e),
-                };
-                let _ = tx.send(Cmd::NoteDone { id, error });
+                let result = (|| -> Result<()> {
+                    let bytes = kikya_core::fetch(&config, &url)?;
+                    let plain = match key {
+                        Some(k) => crypto::open_blob(&bytes, &k)?,
+                        None => bytes,
+                    };
+                    notes::play(&plain, stop, frame, progress)
+                })();
+                let _ = tx.send(Cmd::NoteDone { id, error: result.err() });
             });
             Ok(())
         }
@@ -689,7 +832,12 @@ fn handle(
             let Some(st) = state.stickers.values().flatten().find(|s| s.id == id).cloned() else {
                 return Err("Sticker is no longer available".into());
             };
-            client.send_media(&state.open, "sticker", &st.emoji, &st.image_url, json!({"pack": st.pack_id}))?;
+            let peer = state.open.clone();
+            let payload = json!({
+                "v": 1, "kind": "sticker", "text": "", "url": st.image_url,
+                "emoji": st.emoji, "meta": {"pack": st.pack_id},
+            });
+            send_sealed(client, state, &peer, payload)?;
             sync(client, state)
         }
         Cmd::StoreOpen => refresh_packs(client, state, ctx),
@@ -697,7 +845,7 @@ fn handle(
             let rows = client.pack_stickers(id)?;
             let cfg = client.config.clone();
             for s in &rows {
-                ensure_image(&mut state.cache, &cfg, &s.image_url, 160, &ctx.own);
+                ensure_image(&mut state.cache, &cfg, &s.image_url, 160, &ctx.own, None);
             }
             state.stickers.insert(id, rows);
             state.selected_pack = id;
@@ -833,7 +981,7 @@ fn handle(
             let rows = client.pack_stickers(pack_id)?;
             let cfg = client.config.clone();
             for s in &rows {
-                ensure_image(&mut state.cache, &cfg, &s.image_url, 160, &ctx.own);
+                ensure_image(&mut state.cache, &cfg, &s.image_url, 160, &ctx.own, None);
             }
             state.stickers.insert(pack_id, rows);
             ui_call(ctx, |ui| ui.set_editor_open(false));
@@ -889,6 +1037,49 @@ fn sync(client: &mut Client, state: &mut State) -> Result<()> {
     if !unknown.is_empty() {
         state.contacts.extend(client.profiles(&unknown)?);
     }
+    // Contacts added before they published a key: refresh their profile once.
+    let missing_keys: Vec<String> = state
+        .contacts
+        .iter()
+        .filter(|c| c.public_key.as_deref().unwrap_or("").is_empty())
+        .map(|c| c.id.clone())
+        .collect();
+    if !missing_keys.is_empty() {
+        if let Ok(list) = client.profiles_by_ids(&missing_keys) {
+            for p in list {
+                if let Some(existing) = state.contacts.iter_mut().find(|c| c.id == p.id) {
+                    *existing = p;
+                }
+            }
+        }
+    }
+    decrypt_messages(&me.id, state);
+    // If some envelopes still do not open, the peer may have reinstalled (new key): refresh keys.
+    let mut unresolved: Vec<String> = Vec::new();
+    for m in &state.messages {
+        if m.kind == "enc" && !state.opened.contains_key(&m.id) {
+            let peer = m.peer(&me.id).to_owned();
+            if !unresolved.contains(&peer) {
+                unresolved.push(peer);
+            }
+        }
+    }
+    if !unresolved.is_empty() {
+        if let Ok(list) = client.profiles_by_ids(&unresolved) {
+            let mut changed = false;
+            for p in list {
+                if let Some(existing) = state.contacts.iter_mut().find(|c| c.id == p.id) {
+                    if existing.public_key != p.public_key {
+                        changed = true;
+                    }
+                    *existing = p;
+                }
+            }
+            if changed {
+                decrypt_messages(&me.id, state);
+            }
+        }
+    }
     Ok(())
 }
 
@@ -911,12 +1102,14 @@ fn model<T: Clone + 'static>(items: Vec<T>) -> ModelRc<T> {
     ModelRc::new(VecModel::from(items))
 }
 
-fn message_preview(m: &Message) -> String {
-    match m.kind.as_str() {
+fn message_preview(state: &State, m: &Message) -> String {
+    let op = opened_for(state, m);
+    match op.kind.as_str() {
         "photo" => "📷 Photo".into(),
         "video_note" => "⭕ Video note".into(),
         "sticker" => "😀 Sticker".into(),
-        _ => m.body.replace('\n', " "),
+        "locked" => "🔒 Encrypted message".into(),
+        _ => op.text.replace('\n', " "),
     }
 }
 
@@ -930,28 +1123,40 @@ fn show(ui: &Weak<MainWindow>, client: Option<&Client>, state: &mut State, own: 
     let my_id = me.as_ref().map_or("", |p| p.id.as_str()).to_owned();
     let cfg = client.map(|c| c.config.clone());
 
-    // Start downloading images that are visible right now.
+    // Start downloading (and decrypting) images that are visible right now.
     if let Some(cfg) = &cfg {
-        let needed: Vec<(String, u32)> = state
-            .messages
-            .iter()
-            .filter(|m| m.peer(&my_id) == state.open)
-            .filter_map(|m| match m.kind.as_str() {
-                "photo" => m.media_url.clone().map(|u| (u, 720)),
-                "sticker" => m.media_url.clone().map(|u| (u, 160)),
-                "video_note" => m.meta["thumb"].as_str().map(|u| (u.to_owned(), 320)),
-                _ => None,
-            })
-            .collect();
-        for (url, size) in needed {
-            ensure_image(&mut state.cache, cfg, &url, size, own);
+        let mut needed: Vec<(String, u32, Option<String>)> = Vec::new();
+        for m in state.messages.iter().filter(|m| m.peer(&my_id) == state.open) {
+            let op = opened_for(state, m);
+            match op.kind.as_str() {
+                "photo" => {
+                    if let Some(u) = op.url {
+                        needed.push((u, 720, op.key.clone()));
+                    }
+                }
+                "sticker" => {
+                    if let Some(u) = op.url {
+                        needed.push((u, 160, None));
+                    }
+                }
+                "video_note" => {
+                    if let Some(u) = op.meta["thumb"].as_str() {
+                        let tk = op.meta["thumb_key"].as_str().map(str::to_owned);
+                        needed.push((u.to_owned(), 320, tk));
+                    }
+                }
+                _ => {}
+            }
+        }
+        for (url, size, key) in needed {
+            ensure_image(&mut state.cache, cfg, &url, size, own, key);
         }
     }
 
     // Newest conversation first; freshly added contacts on top.
     let mut chats: Vec<(i64, Contact)> = state.contacts.iter().map(|c| {
         let last = state.messages.iter().rev().find(|m| m.peer(&my_id) == c.id);
-        let preview = last.map_or_else(|| "Say hello".to_owned(), message_preview);
+        let preview = last.map_or_else(|| "Say hello".to_owned(), |m| message_preview(state, m));
         (last.map_or(i64::MAX, |m| m.id), Contact {
             id: c.id.as_str().into(),
             name: c.username.as_str().into(),
@@ -970,20 +1175,21 @@ fn show(ui: &Weak<MainWindow>, client: Option<&Client>, state: &mut State, own: 
     let bubbles: Vec<BubbleData> = state.messages.iter()
         .filter(|m| m.peer(&my_id) == state.open)
         .map(|m| {
-            let kind = if m.kind.is_empty() { "text" } else { m.kind.as_str() };
+            let op = opened_for(state, m);
+            let kind = op.kind.as_str();
             let url = match kind {
-                "photo" | "sticker" => m.media_url.as_deref(),
-                "video_note" => m.meta["thumb"].as_str(),
+                "photo" | "sticker" => op.url.as_deref(),
+                "video_note" => op.meta["thumb"].as_str(),
                 _ => None,
             };
             let meta = if kind == "video_note" {
-                fmt_duration(m.meta["dur_ms"].as_u64().unwrap_or(0))
+                fmt_duration(op.meta["dur_ms"].as_u64().unwrap_or(0))
             } else {
                 String::new()
             };
             BubbleData {
                 id: m.id as i32,
-                text: m.body.clone(),
+                text: op.text.clone(),
                 time: time(&m.created_at),
                 mine: m.sender == my_id,
                 kind: kind.to_owned(),

@@ -1,8 +1,14 @@
 -- Supabase: SQL Editor -> New query -> Run. Safe to run again; keeps existing data.
 create table if not exists public.profiles (
   id uuid primary key references auth.users on delete cascade,
-  username text not null unique check (username ~ '^[a-z0-9_]{3,20}$')
+  username text not null unique check (username ~ '^[a-z0-9_]{3,20}$'),
+  public_key text check (public_key is null or char_length(public_key) <= 128)
 );
+-- End-to-end encryption: X25519 public key published by each device (owner may update own row).
+alter table public.profiles add column if not exists public_key text;
+alter table public.profiles drop constraint if exists profiles_public_key_check;
+alter table public.profiles add constraint profiles_public_key_check
+  check (public_key is null or char_length(public_key) <= 128);
 
 -- Messages: text, photo, video_note or sticker.
 create table if not exists public.messages (
@@ -74,6 +80,9 @@ alter table public.installed_packs enable row level security;
 
 drop policy if exists "signed-in users find profiles" on public.profiles;
 create policy "signed-in users find profiles" on public.profiles for select to authenticated using (true);
+drop policy if exists "update own encryption key" on public.profiles;
+create policy "update own encryption key" on public.profiles for update to authenticated
+  using (id = auth.uid()) with check (id = auth.uid());
 drop policy if exists "read own conversations" on public.messages;
 create policy "read own conversations" on public.messages for select to authenticated
   using (auth.uid() in (sender, recipient));
@@ -135,7 +144,7 @@ create policy "uninstall own packs" on public.installed_packs for delete to auth
 
 -- Table privileges; row level security above still limits which rows are visible.
 grant usage on schema public to authenticated;
-grant select on public.profiles to authenticated;
+grant select, update on public.profiles to authenticated;
 grant select, insert on public.messages to authenticated;
 grant select, insert, delete on public.call_signals to authenticated;
 grant select, insert, update, delete on public.sticker_packs to authenticated;
@@ -174,12 +183,17 @@ begin
   drop policy if exists "kikya media read" on storage.objects;
   create policy "kikya media read" on storage.objects for select to authenticated, anon
     using (bucket_id = 'kikya-media');
+  -- Uploads/updates/deletes are limited to the owner's own folder: <kind>/<user-id>/...
   drop policy if exists "kikya media upload" on storage.objects;
   create policy "kikya media upload" on storage.objects for insert to authenticated
-    with check (bucket_id = 'kikya-media');
+    with check (bucket_id = 'kikya-media' and (storage.foldername(name))[2] = auth.uid()::text);
   drop policy if exists "kikya media update" on storage.objects;
   create policy "kikya media update" on storage.objects for update to authenticated
-    using (bucket_id = 'kikya-media') with check (bucket_id = 'kikya-media');
+    using (bucket_id = 'kikya-media' and (storage.foldername(name))[2] = auth.uid()::text)
+    with check (bucket_id = 'kikya-media' and (storage.foldername(name))[2] = auth.uid()::text);
+  drop policy if exists "kikya media delete" on storage.objects;
+  create policy "kikya media delete" on storage.objects for delete to authenticated
+    using (bucket_id = 'kikya-media' and (storage.foldername(name))[2] = auth.uid()::text);
 exception when others then
   raise notice 'Storage setup skipped (create the kikya-media bucket manually if needed): %', sqlerrm;
 end $$;

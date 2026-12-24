@@ -1,4 +1,5 @@
 //! Logic shared by all platforms: Supabase accounts, messages, media, sticker packs and realtime.
+pub mod crypto;
 pub mod realtime;
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -20,6 +21,9 @@ pub struct Config {
 pub struct Profile {
     pub id: String,
     pub username: String,
+    /// Base64 X25519 public key used for end-to-end encrypted messages.
+    #[serde(default)]
+    pub public_key: Option<String>,
 }
 
 fn text_kind() -> String {
@@ -245,7 +249,13 @@ impl Client {
         };
         self.token = token.to_owned();
         fs::create_dir_all(data_dir()).map_err(|e| e.to_string())?;
-        fs::write(Self::session_file(), refresh).map_err(|e| e.to_string())?;
+        let path = Self::session_file();
+        fs::write(&path, refresh).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+        }
         let found: Vec<Profile> = self.get(&format!("/rest/v1/profiles?id=eq.{id}"))?;
         self.me = Some(found.into_iter().next().ok_or("Profile is missing: run schema.sql")?);
         Ok(())
@@ -254,6 +264,9 @@ impl Client {
     pub fn sign_up(&mut self, email: &str, password: &str, username: &str) -> Result<()> {
         if !valid_username(username) {
             return Err("Username: 3-20 characters, a-z, 0-9 or _".into());
+        }
+        if password.len() < 8 {
+            return Err("Password: at least 8 characters".into());
         }
         let body = json!({"email": email, "password": password, "data": {"username": username}});
         // The database trigger rejects a taken username with a generic error.
@@ -320,6 +333,36 @@ impl Client {
     pub fn send(&mut self, recipient: &str, text: &str) -> Result<()> {
         let body = json!({"recipient": recipient, "body": text});
         self.call("/rest/v1/messages", Some(body)).map(drop)
+    }
+
+    /// Sends an end-to-end encrypted message body (kind = 'enc').
+    pub fn send_encrypted(&mut self, recipient: &str, envelope: &str) -> Result<()> {
+        let body = json!({"recipient": recipient, "body": envelope, "kind": "enc"});
+        self.call("/rest/v1/messages", Some(body)).map(drop)
+    }
+
+    /// Publishes this device's public key on the profile (only the owner can update it).
+    pub fn set_public_key(&mut self, public_key: &str) -> Result<()> {
+        let id = self.my_id()?;
+        let payload = serde_json::to_vec(&json!({"public_key": public_key})).unwrap_or_default();
+        let path = format!("/rest/v1/profiles?id=eq.{id}");
+        let (mut status, mut text) =
+            self.send_raw("PATCH", &path, Some(&payload), Some("application/json"), &[])?;
+        if status == 401 && self.me.is_some() {
+            self.resume()?;
+            (status, text) =
+                self.send_raw("PATCH", &path, Some(&payload), Some("application/json"), &[])?;
+        }
+        if status >= 300 {
+            return Err(format!(
+                "Could not publish encryption key ({}). Re-run supabase/schema.sql.",
+                error_from(status, &text)
+            ));
+        }
+        if let Some(me) = self.me.as_mut() {
+            me.public_key = Some(public_key.to_owned());
+        }
+        Ok(())
     }
 
     /// Sends a media message: photo, video note or sticker.

@@ -1,6 +1,6 @@
 [package]
 name = "kikya-core"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 
 [dependencies]
@@ -9,3 +9,6 @@ serde_json = "1"
 ureq = "3"
 tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+crypto_box = "0.9"
+crypto_secretbox = "0.1"
+base64 = "0.22"

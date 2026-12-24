@@ -10,10 +10,11 @@
 | Media | `image` crate for photos and the sticker editor; KYKV container for video notes (pure Rust VP8 + Opus) |
 | Native dialogs | `rfd` on desktop (no-op on Android) |
 | Local DB | Not present yet (SQLite is planned; messages are fetched from Supabase on sync) |
-| E2EE | Not implemented yet (planned OpenMLS) |
+| E2EE | X25519 + XSalsa20-Poly1305 (`crypto_box`) per-message envelopes; XSalsa20-Poly1305 (`crypto_secretbox`) media blobs with per-file random keys; per-device `identity.key`. MLS for groups is still planned |
 
 ## Modules
 - `core`: Supabase REST client — accounts, messages (text/photo/video_note/sticker), Storage upload/fetch, sticker packs, store, installed packs, call signals, Realtime WebSocket listener.
+- `core/src/crypto.rs`: end-to-end encryption — device X25519 identity (`identity.key`), sealed JSON envelopes (`k1:` + nonce + XSalsa20-Poly1305), authenticated blob encryption (`seal_blob`/`open_blob`).
 - `app/src/call`: real calls (signaling state machine, WebRTC peer, audio/video device capture, Android mic permission via JNI).
 - `app/src/media.rs`: photo preparation, sticker editor renderer (zoom, corner chroma key, circle mask, outline), sendable raw-image helpers.
 - `app/src/notes.rs`: KYKV video-note container, recorder (camera + mic) and player.
@@ -22,12 +23,20 @@
 - `tools/sitegen`: Rust generator for `docs/index.html` (static HTML, no JavaScript).
 - `supabase/schema.sql`: all tables, RLS policies, grants, Realtime publication entries and the `kikya-media` Storage bucket.
 
-## Data model (new in 0.4.0)
-- `messages` gained `kind` (`text`, `photo`, `video_note`, `sticker`), `media_url` and `meta` (jsonb: dimensions, duration, thumbnail URL). `body` may be empty for media messages.
+## Data model
+- `profiles.public_key`: base64 X25519 public key of the owner's current device (owner-only update via RLS).
+- `messages` has `kind` (`enc` for end-to-end encrypted envelopes; legacy rows may still be `text`, `photo`, `video_note`, `sticker`), `media_url` and `meta` (legacy plaintext metadata only; encrypted messages keep everything inside the ciphertext envelope). `body` holds the `k1:...` envelope for `enc` rows.
+- Envelope payload (after decryption): `{v, kind, text, url, key, emoji, meta}`; `url` points to a Storage object, `key` is the base64 media key for encrypted blobs (photos, video notes, thumbnails).
 - `sticker_packs(id, owner, title, description, cover_url, published, created_at)`
 - `stickers(id, pack_id, image_url, emoji, position, created_at)`
 - `installed_packs(user_id, pack_id, installed_at)`
-- Storage bucket `kikya-media` (public read, authenticated upload).
+- Storage bucket `kikya-media` (public read for sticker images and encrypted blobs; upload/update/delete restricted by RLS to `<kind>/<auth.uid()>/...`).
+
+## Encryption flow
+- On sign-in the app loads (or creates) `identity.key` in the app data folder and publishes its public key to `profiles.public_key`.
+- Sending: look up the peer's published key, seal the JSON payload with `crypto_box` (X25519 + XSalsa20-Poly1305, random nonce), store only `kind='enc'` + ciphertext. Photos/video notes/thumbnails are first encrypted with a fresh random key via `crypto_secretbox` and uploaded as `.bin` ciphertext.
+- Receiving: the worker opens envelopes with its identity secret and the peer's public key, caches the result, decrypts media in memory in download threads and playback. Locked envelopes show a "cannot decrypt on this device" bubble; profiles are refreshed automatically when a contact changes device/key.
+- Sticker images in packs/store remain public files; sticker messages only reveal ciphertext in the database.
 
 ## Threading model
 - UI thread: Slint only. Slint images are not `Send`, so the worker sends raw RGBA bytes (`RawImage`) and builds every `slint::Image` inside `upgrade_in_event_loop` closures.
@@ -40,8 +49,9 @@
 UI → `worker::Cmd` → `kikya_core::Client` → Supabase (REST + Storage). Realtime INSERT on `messages`/`call_signals` wakes the worker to sync.
 
 ## Known limitations
-- No E2E encryption: the project owner can read messages, media URLs and signaling metadata.
-- `kikya-media` is a public bucket: anyone with an object URL can view the image/video.
+- E2EE covers new message content, photos and video notes. Not covered: metadata (participants, timestamps, sizes), call signaling rows and call media beyond DTLS-SRTP, public sticker packs/store images, and legacy plaintext messages sent before 0.5.0.
+- `identity.key` and the session refresh token are stored unencrypted in the app data folder (session file is chmod 600 on Unix). There is no key backup or multi-device key sharing: a reinstall generates a new key and old messages cannot be decrypted on it.
+- `kikya-media` is a public-read bucket: sticker images are public by design; photo/video-note objects are ciphertext-only.
 - Sticker store has no moderation or reporting; uploaded files of deleted packs/stickers are not removed from Storage automatically.
 - Calls are STUN-only (no TURN relay), so strict NATs may fail.
 - Liquid glass is simulated with translucent gradients, highlights and shadows; Slint has no real backdrop blur.

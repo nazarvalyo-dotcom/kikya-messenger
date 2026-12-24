@@ -4,9 +4,19 @@
 
 A lightweight messenger written in Rust with a Slint UI.
 
-**Works now:** accounts with usernames, one-to-one text chats, live delivery, dark and light themes, real one-to-one voice/video calls, photos, circular video notes, a sticker editor, user-created sticker packs and a sticker store.
+**Works now:** accounts with usernames, one-to-one text chats, live delivery, dark and light themes, real one-to-one voice/video calls, photos, circular video notes, a sticker editor, user-created sticker packs and a sticker store. New messages, photos and video notes are end-to-end encrypted on your device.
 
 **Platforms:** Windows and Linux use the full two-panel layout; Android uses a single-panel mobile layout.
+
+## Security and end-to-end encryption
+- **New messages are sealed end-to-end** with X25519 key agreement + XSalsa20-Poly1305 (`crypto_box`, the NaCl box construction from RustCrypto — no custom crypto). The database stores only `kind = 'enc'` with the base64 ciphertext in `body`; the recipient's X25519 public key lives in `profiles.public_key`.
+- **Photos, video notes and their thumbnails are encrypted on the device** with a fresh random 256-bit key (XSalsa20-Poly1305, `crypto_secretbox`) before upload. Only ciphertext is stored in the `kikya-media` bucket; the media key is sent only inside the encrypted message envelope. Playback decrypts in memory.
+- **Sticker messages** travel inside the encrypted envelope too. The sticker image files themselves stay public by design (they are the public store), so anyone with a sticker URL can view that sticker.
+- **Storage writes are locked to the owner's folder** by RLS: uploads/updates/deletes require `<kind>/<your-user-id>/...`.
+- **Sending is refused instead of falling back to plaintext** when the contact has not published a key yet (they must sign in once with v0.5.0+ so their app publishes one). Keys are refreshed automatically when a contact reinstalls.
+- **Legacy messages** sent before v0.5.0 stay plaintext in the database (they are shown as before; not retroactively encrypted), and older app versions cannot read new encrypted messages.
+- **What E2EE does not protect:** metadata (who writes to whom, timestamps, message sizes), call signaling rows (`call_signals` SDP/ICE payloads are stored in plaintext) and call media (WebRTC DTLS-SRTP only), and public sticker packs/store images. The device identity key (`identity.key` in the app data folder) and the session refresh token are stored unencrypted — anyone with access to your OS account can read them. There is no key backup: a reinstall/new device gets a new key and cannot decrypt older messages.
+- The Supabase project owner can still read metadata, call signaling and all legacy plaintext messages.
 
 ## Calls
 - Signaling goes through Supabase Realtime (`public.call_signals` INSERT events + polling fallback).
@@ -14,7 +24,7 @@ A lightweight messenger written in Rust with a Slint UI.
 - Devices: microphone and speaker pickers, plus camera, screen and window sharing with a live local preview (desktop only). Devices can be changed during a call.
 
 ### Call limitations (honest list)
-- No app-level end-to-end encryption yet; DTLS-SRTP protects the media hop-by-hop, and the Supabase project owner can read messages and signaling metadata.
+- Message content and media are now end-to-end encrypted (see above), but calls themselves are not app-level E2E encrypted: DTLS-SRTP protects the media hop-by-hop, and the Supabase project owner can read signaling metadata (SDP/ICE rows).
 - STUN-only (no TURN relay yet): calls across symmetric NAT, carrier-grade NAT or strict firewalls may fail to connect. There is no hidden bypass of network restrictions, and no promise of access from Russia.
 - No echo cancellation, noise suppression or AGC — use headphones for better audio.
 - Microphone and speaker use every sample format the OS reports (including 24-bit, 32-bit float, 64-bit and integer formats); the device's native format is opened first and resampled to 48 kHz when needed.
@@ -32,7 +42,8 @@ A lightweight messenger written in Rust with a Slint UI.
 
 ### Media & sticker limitations (honest list)
 - **Re-run `supabase/schema.sql`** before using these features. It adds the new `messages` columns, the sticker tables with RLS, and creates the public Storage bucket `kikya-media` with upload policies. If your Supabase project has Storage disabled or the SQL role cannot create the bucket, create a public bucket named `kikya-media` manually.
-- Media and stickers are stored in a **public bucket**: anyone who has an image link can view it. There is no per-chat access control on media, no encryption at rest beyond Supabase's own, and no moderation/reporting in the store. Do not share sensitive photos.
+- Stickers and published packs are **public images**: anyone who has a sticker link can view it, and the store has no moderation/reporting. Photos and video notes are uploaded encrypted (ciphertext only), but they still sit in the same public bucket — the bucket cannot be listed, yet treat leaked keys or screenshots as leaked content. Do not put sensitive content into public stickers.
+- **Re-run `supabase/schema.sql`** before using v0.5.0 chats. It adds `profiles.public_key` and its update policy; without it the app cannot publish your encryption key and sending is refused.
 - Deleting a pack or sticker removes database rows and hides them from the app; the uploaded files stay in Storage (no automatic cleanup yet).
 - Android currently has no photo picker, no camera/screen capture and no video notes; stickers from your packs and installed packs can be sent and received, and photos/video notes from other people are displayed and played.
 - Video notes are only recorded in-app from the default camera; importing existing MP4/MOV files from the gallery is not supported (no MP4/H.264 decoder is bundled). There is no front/back camera switch yet.
