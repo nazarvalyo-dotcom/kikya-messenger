@@ -4,6 +4,7 @@ slint::include_modules!();
 
 pub fn run() -> Result<(), slint::PlatformError> {
     let ui = MainWindow::new()?;
+    ui.set_mobile(cfg!(target_os = "android"));
     let tx = worker::start(ui.as_weak());
 
     let t = tx.clone();

@@ -19,6 +19,7 @@ export component MainWindow inherits Window {
 
     in property <bool> configured;
     in property <bool> busy;
+    in property <bool> mobile;
     in property <string> my-name;
     in property <string> peer-name;
     in property <string> peer-initial;
@@ -34,6 +35,8 @@ export component MainWindow inherits Window {
     callback send(string) -> bool;
     callback sign-out();
 
+    property <bool> narrow: root.mobile || self.width < 660px;
+    property <bool> list-shown: false;
     property <bool> register: false;
 
     Rectangle { background: @radial-gradient(circle, #7c2cff38 0%, #7c2cff00 75%); }
@@ -99,8 +102,8 @@ export component MainWindow inherits Window {
         padding: 12px;
         spacing: 12px;
 
-        Glass {
-            width: 300px;
+        if !root.narrow || root.active == "" || root.list-shown: Glass {
+            width: root.narrow ? root.width - 24px : 300px;
             VerticalLayout {
                 padding: 14px;
                 spacing: 12px;
@@ -119,12 +122,12 @@ export component MainWindow inherits Window {
                     search := Field {
                         horizontal-stretch: 1;
                         placeholder: "Add by @username";
-                        accepted => { root.add-contact(self.text); self.text = ""; }
+                        accepted => { root.add-contact(self.text); self.text = ""; root.list-shown = false; }
                     }
                     Button {
                         label: "+";
                         primary: true;
-                        clicked => { root.add-contact(search.text); search.text = ""; }
+                        clicked => { root.add-contact(search.text); search.text = ""; root.list-shown = false; }
                     }
                 }
                 ListView {
@@ -147,7 +150,7 @@ export component MainWindow inherits Window {
                                 Label { text: c.preview; color: Theme.muted; font-size: 13px; overflow: elide; }
                             }
                         }
-                        row := TouchArea { clicked => { root.open-chat(c.id); } }
+                        row := TouchArea { clicked => { root.list-shown = false; root.open-chat(c.id); } }
                     }
                 }
                 if root.error != "": Label { text: root.error; color: #ff6b8a; wrap: word-wrap; }
@@ -155,7 +158,7 @@ export component MainWindow inherits Window {
             }
         }
 
-        if root.active == "": Glass {
+        if (!root.narrow || (root.active != "" && !root.list-shown)) && root.active == "": Glass {
             horizontal-stretch: 1;
             VerticalLayout {
                 alignment: center;
@@ -165,7 +168,7 @@ export component MainWindow inherits Window {
             }
         }
 
-        if root.active != "": VerticalLayout {
+        if root.active != "" && (!root.narrow || !root.list-shown): VerticalLayout {
             horizontal-stretch: 1;
             spacing: 12px;
             Glass {
@@ -173,6 +176,7 @@ export component MainWindow inherits Window {
                 HorizontalLayout {
                     padding: 12px;
                     spacing: 12px;
+                    if root.narrow: Button { label: "←"; clicked => { root.list-shown = true; } }
                     Avatar { initial: root.peer-initial; }
                     VerticalLayout {
                         horizontal-stretch: 1;
