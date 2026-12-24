@@ -29,7 +29,7 @@ A lightweight messenger written in Rust with a Slint UI.
 
 ## Build
 - Desktop: `cargo build --release -p kikya-messenger`
-- Linux extra packages: `libpipewire-0.3-dev libspa-0.2-dev libclang-dev clang pkg-config libv4l-dev` plus the usual Slint X11/Wayland libraries.
+- Linux extra packages: `libpipewire-0.3-dev libspa-0.2-dev libasound2-dev libclang-dev clang pkg-config libv4l-dev` plus the usual Slint X11/Wayland libraries.
 - Android (requires Android SDK + NDK): `cargo install cargo-apk2` then `cargo apk2 build --release --target aarch64-linux-android --lib -p kikya-messenger`
 - Tests: `cargo test -p kikya-messenger --lib` runs a loopback WebRTC call test (real SDP/ICE negotiation with Opus audio and VP8 video).
 
