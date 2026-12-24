@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kikya Messenger</title>
+<link rel="icon" href="icon.png">
+<style>
+  body{margin:0;min-height:100vh;display:grid;place-items:center;font:16px/1.6 system-ui,sans-serif;color:#f3f0fb;
+    background:radial-gradient(circle at 20% 10%,#7c2cff55,transparent 45%),radial-gradient(circle at 85% 90%,#6f6bff44,transparent 45%),#0b0714}
+  main{width:min(560px,100% - 32px);margin:32px 0;padding:40px 28px;box-sizing:border-box;text-align:center;border-radius:28px;
+    background:#1d1630aa;border:1px solid #ffffff1a;backdrop-filter:blur(30px);box-shadow:0 24px 64px #0006}
+  img{width:128px;height:128px}
+  h1{margin:16px 0 4px}
+  p{color:#b9b1d1}
+  a{display:inline-block;margin:8px;padding:12px 24px;border-radius:14px;color:#fff;font-weight:600;text-decoration:none;
+    background:linear-gradient(135deg,#9a3bfa,#6f6bff)}
+  small{display:block;margin-top:20px;color:#9d95b5}
+  small a{all:unset;cursor:pointer;text-decoration:underline}
+</style>
+<main>
+  <img src="icon.png" alt="Kikya Messenger icon">
+  <h1>Kikya Messenger</h1>
+  <p>Fast, lightweight chat written in Rust. Accounts, usernames and live messages.</p>
+  <div>
+    <a id="win" href="#">Windows</a>
+    <a id="linux" href="#">Linux</a>
+    <a id="android" href="#">Android</a>
+  </div>
+  <a id="source" href="#">Source code</a>
+  <small>Early version: messages are not end-to-end encrypted yet.<br>Built with <a href="https://slint.dev">Slint</a>.</small>
+</main>
+<script>
+  // Works for any owner: https://OWNER.github.io/REPO/
+  const repo = `https://github.com/${location.hostname.split('.')[0]}/${location.pathname.split('/')[1]}`;
+  const release = repo + '/releases/latest/download/';
+  source.href = repo;
+  win.href = release + 'kikya-messenger-windows.exe';
+  linux.href = release + 'kikya-messenger-linux';
+  android.href = release + 'KikyaMessenger.apk';
+</script>
+</html>

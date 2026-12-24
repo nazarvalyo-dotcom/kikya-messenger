@@ -1,0 +1,98 @@
+// Kikya design system: deep violet, glass panels, soft gradients.
+export global Theme {
+    in-out property <bool> dark: true;
+    out property <color> primary: dark ? #b8a6ff : #6342e0;
+    out property <color> surface: dark ? #0b0714 : #f3efff;
+    out property <color> text: dark ? #f3f0fb : #1c1530;
+    out property <color> muted: dark ? #9d95b5 : #6a6283;
+    out property <color> glass: dark ? #1d1630cc : #ffffffcc;
+    out property <color> border: dark ? #ffffff1a : #5a3cc826;
+    out property <color> field: dark ? #ffffff0d : #5a3cc812;
+    out property <color> soft: primary.with-alpha(0.16);
+    out property <brush> brand: @linear-gradient(135deg, #9a3bfa 0%, #6d3cf5 60%, #6f6bff 100%);
+}
+
+export component Glass inherits Rectangle {
+    background: Theme.glass;
+    border-width: 1px;
+    border-color: Theme.border;
+    border-radius: 22px;
+    drop-shadow-blur: 32px;
+    drop-shadow-color: #00000052;
+    drop-shadow-offset-y: 10px;
+}
+
+export component Label inherits Text {
+    color: Theme.text;
+    font-size: 14px;
+    vertical-alignment: center;
+}
+
+export component Avatar inherits Rectangle {
+    in property <string> initial;
+    width: 44px;
+    height: 44px;
+    border-radius: self.width / 2;
+    background: Theme.brand;
+    Label { text: initial; color: white; font-size: 18px; font-weight: 700; horizontal-alignment: center; }
+}
+
+export component Button inherits Rectangle {
+    in property <string> label;
+    in property <bool> primary;
+    in property <bool> enabled: true;
+    callback clicked;
+    height: 42px;
+    min-width: max(42px, caption.preferred-width + 28px);
+    border-radius: 14px;
+    background: primary ? Theme.brand : touch.has-hover || focus.has-focus ? Theme.soft : transparent;
+    border-width: focus.has-focus ? 2px : 0px;
+    border-color: Theme.primary;
+    opacity: !enabled ? 0.5 : touch.pressed ? 0.8 : 1;
+    animate opacity, background { duration: 160ms; }
+    accessible-role: button;
+    accessible-label: label;
+    accessible-action-default => { if enabled { clicked(); } }
+    caption := Label {
+        text: label;
+        color: primary ? white : Theme.primary;
+        font-weight: 600;
+        horizontal-alignment: center;
+    }
+    touch := TouchArea { clicked => { if root.enabled { root.clicked(); } } }
+    focus := FocusScope {
+        width: 0px;
+        key-pressed(e) => {
+            if root.enabled && (e.text == Key.Return || e.text == " ") { root.clicked(); return accept; }
+            reject
+        }
+    }
+}
+
+export component Field inherits Rectangle {
+    in property <string> placeholder;
+    in property <bool> secret;
+    in-out property <string> text <=> input.text;
+    callback accepted;
+    height: 46px;
+    border-radius: 14px;
+    background: Theme.field;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.primary : Theme.border;
+    animate border-color { duration: 160ms; }
+    Rectangle {
+        x: 14px;
+        width: parent.width - 28px;
+        clip: true;
+        if input.text == "": Label { x: 0px; text: placeholder; color: Theme.muted; }
+        input := TextInput {
+            color: Theme.text;
+            font-size: 14px;
+            vertical-alignment: center;
+            single-line: true;
+            input-type: root.secret ? InputType.password : InputType.text;
+            accessible-label: root.placeholder;
+            accepted => { root.accepted(); }
+        }
+    }
+}

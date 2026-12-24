@@ -1,0 +1,234 @@
+import { ListView } from "std-widgets.slint";
+import { Theme, Glass, Label, Avatar, Button, Field } from "widgets.slint";
+
+export struct Bubble { text: string, time: string, mine: bool }
+export struct Contact { id: string, name: string, initial: string, preview: string, time: string }
+
+component Logo inherits Image {
+    source: @image-url("../assets/icon.png");
+}
+
+export component MainWindow inherits Window {
+    title: "Kikya Messenger";
+    icon: @image-url("../assets/icon.png");
+    preferred-width: 980px;
+    preferred-height: 680px;
+    min-width: 360px;
+    min-height: 560px;
+    background: Theme.surface;
+
+    in property <bool> configured;
+    in property <bool> busy;
+    in property <string> my-name;
+    in property <string> peer-name;
+    in property <string> peer-initial;
+    in property <string> active;
+    in property <string> error;
+    in property <[Contact]> contacts;
+    in property <[Bubble]> messages;
+
+    callback setup(string, string);
+    callback auth(bool, string, string, string);
+    callback add-contact(string);
+    callback open-chat(string);
+    callback send(string) -> bool;
+    callback sign-out();
+
+    property <bool> register: false;
+
+    Rectangle { background: @radial-gradient(circle, #7c2cff38 0%, #7c2cff00 75%); }
+    Rectangle { background: @linear-gradient(135deg, #8b3cff33 0%, #8b3cff00 38%, #6f6bff00 64%, #6f6bff2e 100%); }
+
+    // Server setup and sign in.
+    if root.my-name == "": Glass {
+        width: min(400px, root.width - 32px);
+        height: self.preferred-height;
+        VerticalLayout {
+            padding: 28px;
+            spacing: 12px;
+            HorizontalLayout { alignment: center; Logo { width: 92px; height: 92px; } }
+            Label { text: "Kikya Messenger"; font-size: 24px; font-weight: 700; horizontal-alignment: center; }
+
+            if !root.configured: VerticalLayout {
+                spacing: 12px;
+                Label { text: "Connect your Supabase project"; color: Theme.muted; horizontal-alignment: center; }
+                url := Field { placeholder: "Project URL"; }
+                key := Field { placeholder: "Publishable key"; }
+                Button { label: "Connect"; primary: true; clicked => { root.setup(url.text, key.text); } }
+            }
+
+            if root.configured: VerticalLayout {
+                spacing: 12px;
+                function submit() {
+                    if !root.busy { root.auth(root.register, email.text, password.text, username.text); }
+                }
+                Label {
+                    text: root.register ? "Create your account" : "Welcome back";
+                    color: Theme.muted;
+                    horizontal-alignment: center;
+                }
+                username := Field {
+                    placeholder: "Username (a-z, 0-9, _)";
+                    visible: root.register;
+                    height: root.register ? 46px : 0px;
+                    accepted => { parent.submit(); }
+                }
+                email := Field { placeholder: "Email"; accepted => { parent.submit(); } }
+                password := Field { placeholder: "Password"; secret: true; accepted => { parent.submit(); } }
+                Button {
+                    label: root.busy ? "Please wait…" : root.register ? "Sign up" : "Sign in";
+                    primary: true;
+                    enabled: !root.busy;
+                    clicked => { parent.submit(); }
+                }
+                Button {
+                    label: root.register ? "I already have an account" : "Create an account";
+                    clicked => { root.register = !root.register; }
+                }
+            }
+            if root.error != "": Label {
+                text: root.error;
+                color: #ff6b8a;
+                wrap: word-wrap;
+                horizontal-alignment: center;
+            }
+        }
+    }
+
+    if root.my-name != "": HorizontalLayout {
+        padding: 12px;
+        spacing: 12px;
+
+        Glass {
+            width: 300px;
+            VerticalLayout {
+                padding: 14px;
+                spacing: 12px;
+                HorizontalLayout {
+                    spacing: 10px;
+                    Logo { width: 42px; height: 42px; }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        Label { text: "Kikya"; font-size: 20px; font-weight: 700; }
+                        Label { text: "@" + root.my-name; color: Theme.primary; font-size: 12px; overflow: elide; }
+                    }
+                    Button { label: Theme.dark ? "☀" : "☾"; clicked => { Theme.dark = !Theme.dark; } }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    search := Field {
+                        horizontal-stretch: 1;
+                        placeholder: "Add by @username";
+                        accepted => { root.add-contact(self.text); self.text = ""; }
+                    }
+                    Button {
+                        label: "+";
+                        primary: true;
+                        clicked => { root.add-contact(search.text); search.text = ""; }
+                    }
+                }
+                ListView {
+                    vertical-stretch: 1;
+                    for c in root.contacts: Rectangle {
+                        height: 66px;
+                        border-radius: 16px;
+                        background: c.id == root.active ? Theme.soft : row.has-hover ? Theme.field : transparent;
+                        animate background { duration: 160ms; }
+                        HorizontalLayout {
+                            padding: 10px;
+                            spacing: 12px;
+                            Avatar { initial: c.initial; y: 11px; }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                HorizontalLayout {
+                                    Label { text: c.name; font-weight: 600; horizontal-stretch: 1; overflow: elide; }
+                                    Label { text: c.time; color: Theme.muted; font-size: 11px; }
+                                }
+                                Label { text: c.preview; color: Theme.muted; font-size: 13px; overflow: elide; }
+                            }
+                        }
+                        row := TouchArea { clicked => { root.open-chat(c.id); } }
+                    }
+                }
+                if root.error != "": Label { text: root.error; color: #ff6b8a; wrap: word-wrap; }
+                Button { label: "Sign out"; clicked => { root.sign-out(); } }
+            }
+        }
+
+        if root.active == "": Glass {
+            horizontal-stretch: 1;
+            VerticalLayout {
+                alignment: center;
+                spacing: 14px;
+                HorizontalLayout { alignment: center; Logo { width: 120px; height: 120px; } }
+                Label { text: "Add a friend by @username to start chatting"; color: Theme.muted; horizontal-alignment: center; wrap: word-wrap; }
+            }
+        }
+
+        if root.active != "": VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 12px;
+            Glass {
+                height: 68px;
+                HorizontalLayout {
+                    padding: 12px;
+                    spacing: 12px;
+                    Avatar { initial: root.peer-initial; }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        Label { text: "@" + root.peer-name; font-size: 16px; font-weight: 600; }
+                        Label { text: "Not end-to-end encrypted yet"; color: Theme.muted; font-size: 12px; overflow: elide; }
+                    }
+                }
+            }
+            list := ListView {
+                vertical-stretch: 1;
+                changed content-height => { self.content-y = min(0px, self.visible-height - self.content-height); }
+                for m in root.messages: HorizontalLayout {
+                    alignment: m.mine ? end : start;
+                    padding: 3px;
+                    padding-right: 14px;
+                    Rectangle {
+                        max-width: list.visible-width * 0.72;
+                        border-radius: 18px;
+                        border-bottom-right-radius: m.mine ? 5px : 18px;
+                        border-bottom-left-radius: m.mine ? 18px : 5px;
+                        background: m.mine ? Theme.brand : Theme.glass;
+                        border-width: m.mine ? 0px : 1px;
+                        border-color: Theme.border;
+                        VerticalLayout {
+                            padding: 11px;
+                            padding-left: 15px;
+                            padding-right: 15px;
+                            spacing: 3px;
+                            Label { text: m.text; wrap: word-wrap; color: m.mine ? white : Theme.text; }
+                            Label {
+                                text: m.time;
+                                font-size: 10px;
+                                color: m.mine ? #ffffffb0 : Theme.muted;
+                                horizontal-alignment: right;
+                            }
+                        }
+                    }
+                }
+            }
+            Glass {
+                height: 66px;
+                HorizontalLayout {
+                    padding: 10px;
+                    spacing: 10px;
+                    message := Field {
+                        horizontal-stretch: 1;
+                        placeholder: "Message";
+                        accepted => { if root.send(self.text) { self.text = ""; } }
+                    }
+                    Button {
+                        label: "➤";
+                        primary: true;
+                        clicked => { if root.send(message.text) { message.text = ""; } }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,55 @@
+name: Build
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release -p kikya-messenger
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kikya-messenger-windows
+          path: target/release/kikya-messenger.exe
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libxcb1-dev libxkbcommon-dev libfontconfig1-dev libfreetype6-dev libgl1-mesa-dev libwayland-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev
+      - run: cargo build --release -p kikya-messenger
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kikya-messenger-linux
+          path: target/release/kikya-messenger
+
+  android:
+    runs-on: ubuntu-latest
+    env:
+      ANDROID_NDK_ROOT: ${{ env.ANDROID_HOME }}/ndk/26.3.11579264
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-34 build-tools;34.0.0 ndk;26.3.11579264'
+      - run: cargo install cargo-apk2 --locked
+      - run: cargo apk2 build --release --target aarch64-linux-android --lib -p kikya-messenger
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kikya-messenger-android
+          path: target/android/apk/release/KikyaMessenger.apk
