@@ -1,5 +1,6 @@
 //! Real calls: Supabase signaling, WebRTC transport, Opus/VP8 media, device selection.
 pub mod audio;
+pub mod permission;
 pub mod video;
 
 use crate::{worker::Cmd, MainWindow};
@@ -19,7 +20,7 @@ use serde_json::{json, Value};
 use slint::Weak;
 use std::{
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{sync_channel, Receiver, Sender, SyncSender, TryRecvError, TrySendError},
         Arc, Mutex,
     },
@@ -120,6 +121,7 @@ pub struct Manager {
     source: VideoSource,
     stop: Arc<AtomicBool>,
     video_stop: Arc<AtomicBool>,
+    mic_gen: Arc<AtomicU64>,
     audio_stream: Option<AudioStream>,
     speaker_stream: Option<AudioStream>,
     audio_rx: PacketSlot,
@@ -151,6 +153,7 @@ impl Manager {
             mic: None, speaker: None, source: VideoSource::None,
             stop: Arc::new(AtomicBool::new(false)),
             video_stop: Arc::new(AtomicBool::new(false)),
+            mic_gen: Arc::new(AtomicU64::new(0)),
             audio_stream: None, speaker_stream: None,
             audio_rx: Arc::new(Mutex::new(None)),
             speaker_tx: Arc::new(Mutex::new(None)),
@@ -193,11 +196,61 @@ impl Manager {
     pub fn select_mic(&mut self, name: String) {
         self.mic = if self.mics.contains(&name) { Some(name) } else { None };
         if self.active {
-            let (tx, rx) = sync_channel(16);
-            *lock(&self.audio_rx) = Some(rx);
-            match audio::capture(self.mic.clone(), tx, self.stop.clone()) {
-                Ok(s) => self.audio_stream = Some(s),
-                Err(e) => self.status(&format!("Microphone: {e}")),
+            let _ = self.start_mic();
+        }
+    }
+
+    /// Starts capture on the selected microphone. On failure it surfaces a note, asks for the
+    /// Android runtime permission when needed and retries in the background while the call lasts.
+    fn start_mic(&mut self) -> Result<(), String> {
+        let generation = self.mic_gen.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        self.audio_stream = None;
+        let (tx, rx) = sync_channel(16);
+        // Keep a receiver in the slot even on failure so the media writer waits for the retry.
+        *lock(&self.audio_rx) = Some(rx);
+        match audio::capture(self.mic.clone(), tx, self.stop.clone()) {
+            Ok(stream) => {
+                self.audio_stream = Some(stream);
+                self.set_note("");
+                Ok(())
+            }
+            Err(e) => {
+                self.set_note(&format!("Microphone: {e}"));
+                permission::request_mic_permission();
+                let mic = self.mic.clone();
+                let stop = self.stop.clone();
+                let slot = self.audio_rx.clone();
+                let ui = self.ui.clone();
+                let gen = self.mic_gen.clone();
+                thread::spawn(move || {
+                    while !stop.load(Ordering::Relaxed) && gen.load(Ordering::Relaxed) == generation {
+                        if !permission::mic_permission_granted() {
+                            thread::sleep(Duration::from_millis(500));
+                            continue;
+                        }
+                        let (tx, rx) = sync_channel(16);
+                        match audio::capture(mic.clone(), tx, stop.clone()) {
+                            Ok(stream) => {
+                                if gen.load(Ordering::Relaxed) != generation || stop.load(Ordering::Relaxed) {
+                                    return;
+                                }
+                                *lock(&slot) = Some(rx);
+                                let _ = ui.upgrade_in_event_loop(|ui| ui.set_call_note("".into()));
+                                while !stop.load(Ordering::Relaxed) && gen.load(Ordering::Relaxed) == generation {
+                                    thread::sleep(Duration::from_millis(120));
+                                }
+                                drop(stream);
+                                return;
+                            }
+                            Err(e) => {
+                                let note = format!("Microphone: {e}");
+                                let _ = ui.upgrade_in_event_loop(move |ui| ui.set_call_note(note.into()));
+                                thread::sleep(Duration::from_millis(1200));
+                            }
+                        }
+                    }
+                });
+                Err(e)
             }
         }
     }
@@ -343,6 +396,12 @@ impl Manager {
         let _ = ui.upgrade_in_event_loop(move |ui| ui.set_call_status(value.into()));
     }
 
+    fn set_note(&self, text: &str) {
+        let value = text.to_owned();
+        let ui = self.ui.clone();
+        let _ = ui.upgrade_in_event_loop(move |ui| ui.set_call_note(value.into()));
+    }
+
     fn prepare_media(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         self.stop = Arc::new(AtomicBool::new(false));
@@ -350,22 +409,21 @@ impl Manager {
         self.video_stop = Arc::new(AtomicBool::new(false));
         self.audio_stream = None;
         self.speaker_stream = None;
+        self.set_note("");
 
-        let (mic_tx, mic_rx) = sync_channel(16);
+        let _ = self.start_mic();
+
         let (spk_tx, spk_rx) = sync_channel(16);
-        let (vid_tx, vid_rx) = sync_channel(2);
-        *lock(&self.audio_rx) = Some(mic_rx);
-        *lock(&self.video_rx) = Some(vid_rx);
         *lock(&self.speaker_tx) = Some(spk_tx);
-
-        match audio::capture(self.mic.clone(), mic_tx, self.stop.clone()) {
-            Ok(s) => self.audio_stream = Some(s),
-            Err(e) => eprintln!("microphone: {e}"),
-        }
         match audio::playback(self.speaker.clone(), spk_rx, self.stop.clone()) {
             Ok(s) => self.speaker_stream = Some(s),
-            Err(e) => eprintln!("speaker: {e}"),
+            Err(e) => {
+                eprintln!("speaker: {e}");
+                self.set_note(&format!("Speaker: {e}"));
+            }
         }
+        let (vid_tx, vid_rx) = sync_channel(2);
+        *lock(&self.video_rx) = Some(vid_rx);
         self.start_video_capture(vid_tx);
     }
 
@@ -443,12 +501,14 @@ impl Manager {
         self.video_stop.store(true, Ordering::Relaxed);
         self.video_stop = Arc::new(AtomicBool::new(false));
         self.active = false;
+        self.mic_gen.fetch_add(1, Ordering::Relaxed);
         let _ = self.async_tx.send(AsyncCmd::Stop);
         self.audio_stream = None;
         self.speaker_stream = None;
         *lock(&self.audio_rx) = None;
         *lock(&self.speaker_tx) = None;
         *lock(&self.video_rx) = None;
+        self.set_note("");
         self.source = VideoSource::None;
         let ui = self.ui.clone();
         let _ = ui.upgrade_in_event_loop(move |ui| {
@@ -536,7 +596,8 @@ async fn media_writer(
                 Some(recv) => match recv.try_recv() {
                     Ok(data) => Some(data),
                     Err(TryRecvError::Empty) => None,
-                    Err(TryRecvError::Disconnected) => { *guard = None; None }
+                    // Device or permission went away: wait for a working capture to replace it.
+                    Err(TryRecvError::Disconnected) => None,
                 },
                 None => return,
             }
@@ -733,7 +794,7 @@ mod tests {
     use super::*;
     use std::sync::mpsc::channel;
 
-    fn route(mut from: Receiver<Cmd>, to: UnboundedSender<AsyncCmd>) {
+    fn route(from: Receiver<Cmd>, to: UnboundedSender<AsyncCmd>) {
         while let Ok(cmd) = from.recv() {
             if let Cmd::CallEvent(Event::Signal { kind, payload, .. }) = cmd {
                 let out = match kind.as_str() {

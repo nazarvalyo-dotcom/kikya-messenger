@@ -1,6 +1,21 @@
 pub mod call;
 pub mod worker;
 
+#[cfg(target_os = "android")]
+fn ask_for_microphone() {
+    // Give the activity a moment to resume, then ask once before the first call needs the mic.
+    std::thread::spawn(|| {
+        std::thread::sleep(std::time::Duration::from_millis(1200));
+        if !call::permission::mic_permission_granted() {
+            call::permission::request_mic_permission();
+        }
+    });
+}
+
+#[cfg(not(target_os = "android"))]
+#[allow(dead_code)]
+fn ask_for_microphone() {}
+
 slint::include_modules!();
 
 pub fn run() -> Result<(), slint::PlatformError> {
@@ -81,6 +96,7 @@ fn android_main(app: slint::android::AndroidApp) {
         std::env::set_var("HOME", path);
     }
     slint::android::init(app).expect("cannot initialize Slint on Android");
+    ask_for_microphone();
     if let Err(e) = run() {
         eprintln!("Kikya Messenger failed: {e}");
     }

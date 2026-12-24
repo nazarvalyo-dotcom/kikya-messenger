@@ -3161,7 +3161,7 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
 name = "kikya-core"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "rustls",
  "serde",
@@ -3172,14 +3172,16 @@ dependencies = [
 
 [[package]]
 name = "kikya-messenger"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "async-trait",
  "bytes",
  "chrono",
  "cpal",
  "image",
+ "jni 0.22.5",
  "kikya-core",
+ "ndk-context",
  "nokhwa",
  "rtc",
  "rusty-opus",

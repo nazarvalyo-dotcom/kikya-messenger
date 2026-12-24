@@ -1,7 +1,7 @@
 //! Real microphone capture and speaker playback through CPAL, Opus coded with rusty-opus.
 use cpal::{
     traits::{DeviceTrait, HostTrait, StreamTrait},
-    FromSample, Sample, SampleFormat, SizedSample, Stream, StreamConfig,
+    FromSample, I24, Sample, SampleFormat, SizedSample, Stream, StreamConfig, U24,
 };
 use rusty_opus::{Application, OpusDecoder, OpusEncoder};
 use std::{
@@ -72,48 +72,106 @@ fn pick_output(name: Option<&str>) -> Result<cpal::Device, String> {
         .ok_or_else(|| "No speaker found".into())
 }
 
+/// Candidate input formats, most reliable first: the device's native default format, then any
+/// 48 kHz-capable formats, then everything else the device reports. Every candidate is tried
+/// until one really opens, which matters on Windows where shared-mode capture only accepts
+/// native formats.
+fn input_candidates(device: &cpal::Device) -> Vec<(StreamConfig, SampleFormat)> {
+    let mut out: Vec<(StreamConfig, SampleFormat)> = Vec::new();
+    let mut push = |cfg: StreamConfig, fmt: SampleFormat| {
+        let duplicate = out.iter().any(|(c, f)| {
+            c.channels == cfg.channels && c.sample_rate == cfg.sample_rate && *f == fmt
+        });
+        if !duplicate && cfg.channels >= 1 && cfg.sample_rate > 0 {
+            out.push((cfg, fmt));
+        }
+    };
+
+    if let Ok(default) = device.default_input_config() {
+        let fmt = default.sample_format();
+        push(default.config(), fmt);
+    }
+    if let Ok(ranges) = device.supported_input_configs() {
+        let ranges: Vec<_> = ranges.filter(|c| c.channels() >= 1).collect();
+        for r in &ranges {
+            if r.min_sample_rate() <= RATE && r.max_sample_rate() >= RATE {
+                let chosen = r.with_sample_rate(RATE);
+                push(chosen.config(), chosen.sample_format());
+            }
+        }
+        for r in &ranges {
+            let chosen = if r.min_sample_rate() <= RATE && r.max_sample_rate() >= RATE {
+                r.with_sample_rate(RATE)
+            } else {
+                r.with_max_sample_rate()
+            };
+            push(chosen.config(), chosen.sample_format());
+        }
+    }
+    out
+}
+
 /// Captures the chosen microphone and emits 20 ms Opus packets.
 pub fn capture(name: Option<String>, tx: SyncSender<Vec<u8>>, stop: Arc<AtomicBool>) -> Result<Stream, String> {
     let device = pick_input(name.as_deref())?;
-    let configs: Vec<_> = device
-        .supported_input_configs()
-        .map_err(|e| e.to_string())?
-        .filter(|c| c.channels() >= 1)
-        .collect();
-    let chosen = configs
-        .iter()
-        .find(|c| c.min_sample_rate() <= RATE && c.max_sample_rate() >= RATE)
-        .map(|c| c.with_sample_rate(RATE))
-        .or_else(|| configs.last().map(|c| c.with_max_sample_rate()))
-        .ok_or_else(|| "Microphone has no supported input format".to_owned())?;
-    let format = chosen.sample_format();
-    let config = chosen.config();
-    let hw_rate = config.sample_rate.max(1) as f32;
+    let candidates = input_candidates(&device);
+    if candidates.is_empty() {
+        return Err("Microphone reports no supported input format".into());
+    }
+    let mut last_err = String::new();
+    for (config, format) in candidates {
+        match open_input(&device, config, format, &tx, &stop) {
+            Ok(stream) => return Ok(stream),
+            Err(e) => last_err = e,
+        }
+    }
+    Err(if last_err.is_empty() { "Microphone could not be opened".into() } else { last_err })
+}
 
+fn open_input(
+    device: &cpal::Device,
+    config: StreamConfig,
+    format: SampleFormat,
+    tx: &SyncSender<Vec<u8>>,
+    stop: &Arc<AtomicBool>,
+) -> Result<Stream, String> {
+    let hw_rate = config.sample_rate.max(1) as f64;
+    let step = hw_rate / RATE as f64;
+    let tx = tx.clone();
+    let stop = stop.clone();
     let mut encoder = OpusEncoder::new(RATE as i32, 1, Application::Voip)
         .map_err(|e| format!("Opus encoder: {e}"))?;
     encoder.bitrate_bps = 24_000;
     encoder.complexity = 3;
 
     let mut pending: Vec<f32> = Vec::with_capacity(4096);
+    let mut source: Vec<f32> = Vec::with_capacity(4096);
+    let mut pos: f64 = 0.0;
     let mut packet = [0u8; 400];
     let cb = move |mono: &[f32]| {
         if stop.load(Ordering::Relaxed) {
             return;
         }
-        let ratio = RATE as f32 / hw_rate;
-        if (ratio - 1.0).abs() < 0.001 || mono.is_empty() {
+        if (step - 1.0).abs() < 1e-9 || mono.is_empty() {
             pending.extend_from_slice(mono);
         } else {
-            let out_len = ((mono.len() as f32 * ratio).round() as usize).min(8192);
-            let start = pending.len();
-            pending.resize(start + out_len, 0.0);
-            for i in 0..out_len {
-                let pos = (i as f32 / ratio).min((mono.len() - 1) as f32);
-                let lo = pos as usize;
-                let hi = (lo + 1).min(mono.len() - 1);
-                let frac = pos - lo as f32;
-                pending[start + i] = mono[lo] * (1.0 - frac) + mono[hi] * frac;
+            // Streaming linear-interpolation resampler from the device rate to 48 kHz.
+            source.extend_from_slice(mono);
+            while (pos as usize) + 1 < source.len() {
+                let i = pos as usize;
+                let frac = (pos - i as f64) as f32;
+                pending.push(source[i] * (1.0 - frac) + source[i + 1] * frac);
+                pos += step;
+            }
+            let drop_n = (pos as usize).min(source.len().saturating_sub(1));
+            if drop_n > 0 {
+                source.drain(..drop_n);
+                pos -= drop_n as f64;
+            }
+            if pending.len() > RATE as usize {
+                // Never let an unexpectedly stalled consumer grow the buffer without bound.
+                let excess = pending.len() - RATE as usize;
+                pending.drain(..excess);
             }
         }
         while pending.len() >= FRAME {
@@ -125,14 +183,19 @@ pub fn capture(name: Option<String>, tx: SyncSender<Vec<u8>>, stop: Arc<AtomicBo
     };
 
     let stream = match format {
-        SampleFormat::F32 => build_input::<f32, _>(&device, config, cb),
-        SampleFormat::I16 => build_input::<i16, _>(&device, config, cb),
-        SampleFormat::U16 => build_input::<u16, _>(&device, config, cb),
-        SampleFormat::I8 => build_input::<i8, _>(&device, config, cb),
-        SampleFormat::U8 => build_input::<u8, _>(&device, config, cb),
-        SampleFormat::I32 => build_input::<i32, _>(&device, config, cb),
-        SampleFormat::U32 => build_input::<u32, _>(&device, config, cb),
-        _ => return Err("Unsupported microphone sample format".into()),
+        SampleFormat::F32 => build_input::<f32, _>(device, config, cb),
+        SampleFormat::F64 => build_input::<f64, _>(device, config, cb),
+        SampleFormat::I16 => build_input::<i16, _>(device, config, cb),
+        SampleFormat::U16 => build_input::<u16, _>(device, config, cb),
+        SampleFormat::I8 => build_input::<i8, _>(device, config, cb),
+        SampleFormat::U8 => build_input::<u8, _>(device, config, cb),
+        SampleFormat::I32 => build_input::<i32, _>(device, config, cb),
+        SampleFormat::U32 => build_input::<u32, _>(device, config, cb),
+        SampleFormat::I64 => build_input::<i64, _>(device, config, cb),
+        SampleFormat::U64 => build_input::<u64, _>(device, config, cb),
+        SampleFormat::I24 => build_input::<I24, _>(device, config, cb),
+        SampleFormat::U24 => build_input::<U24, _>(device, config, cb),
+        other => Err(format!("Unsupported microphone sample format: {other}")),
     }?;
     stream.play().map_err(|e| format!("Microphone start failed: {e}"))?;
     Ok(stream)
@@ -193,13 +256,18 @@ pub fn playback(name: Option<String>, rx: Receiver<Vec<u8>>, stop: Arc<AtomicBoo
 
     let stream = match format {
         SampleFormat::F32 => build_output::<f32, _>(&device, config, out),
+        SampleFormat::F64 => build_output::<f64, _>(&device, config, out),
         SampleFormat::I16 => build_output::<i16, _>(&device, config, out),
         SampleFormat::U16 => build_output::<u16, _>(&device, config, out),
         SampleFormat::I8 => build_output::<i8, _>(&device, config, out),
         SampleFormat::U8 => build_output::<u8, _>(&device, config, out),
         SampleFormat::I32 => build_output::<i32, _>(&device, config, out),
         SampleFormat::U32 => build_output::<u32, _>(&device, config, out),
-        _ => return Err("Unsupported speaker sample format".into()),
+        SampleFormat::I64 => build_output::<i64, _>(&device, config, out),
+        SampleFormat::U64 => build_output::<u64, _>(&device, config, out),
+        SampleFormat::I24 => build_output::<I24, _>(&device, config, out),
+        SampleFormat::U24 => build_output::<U24, _>(&device, config, out),
+        other => return Err(format!("Unsupported speaker sample format: {other}")),
     }?;
     stream.play().map_err(|e| format!("Speaker start failed: {e}"))?;
     Ok(stream)

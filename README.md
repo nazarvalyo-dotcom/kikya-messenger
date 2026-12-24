@@ -18,7 +18,10 @@ A lightweight messenger written in Rust with a Slint UI.
 - No app-level end-to-end encryption yet; DTLS-SRTP protects the media hop-by-hop, and the Supabase project owner can read messages and signaling metadata.
 - STUN-only (no TURN relay yet): calls across symmetric NAT, carrier-grade NAT or strict firewalls may fail to connect. There is no hidden bypass of network restrictions, and no promise of access from Russia.
 - No echo cancellation, noise suppression or AGC yet — use headphones for better audio.
-- Android: microphone capture needs the `RECORD_AUDIO` runtime permission, which the UI does not request yet; speaker playback and receiving calls work, but your mic may be blocked. Android camera/screen capture (Camera2/MediaProjection) is not implemented; the source list only shows "Off".
+- Microphone and speaker use every sample format the OS reports (including 24-bit, 32-bit float, 64-bit and integer formats); the device's native format is opened first and resampled to 48 kHz when needed.
+- If the microphone cannot be opened (missing permission, blocked device, unplugged mic), the call shows a visible microphone note, keeps running, and retries capture in the background; once the microphone becomes available it starts sending audio without restarting the call.
+- Android: the `RECORD_AUDIO` runtime permission is requested at startup and again when a call needs the microphone; after you tap Allow, capture starts automatically. Speaker playback and receiving calls work. Android camera/screen capture (Camera2/MediaProjection) is not implemented; the source list only shows "Off".
+- Windows: if Settings → Privacy → Microphone blocks desktop apps, nothing can capture until you allow it; the call shows the error note and recovers automatically after you enable access.
 - Linux: camera/screen/window capture depends on V4L2 and PipeWire/xcap support on your desktop; some Wayland compositors may refuse capture.
 - No group calls, call history or call notifications when the app is closed.
 

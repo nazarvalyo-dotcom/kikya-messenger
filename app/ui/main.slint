@@ -32,6 +32,7 @@ export component MainWindow inherits Window {
     in property <[string]> video-sources;
     in property <string> call-status;
     in property <string> call-peer;
+    in property <string> call-note;
     in property <bool> has-local-preview;
     in property <bool> has-remote-video;
     in-out property <image> local-video;
@@ -282,6 +283,12 @@ export component MainWindow inherits Window {
                     background: #000000;
                     Image { source: root.local-video; width: 100%; height: 100%; image-fit: contain; }
                 }
+                if root.call-note != "": Label {
+                    text: root.call-note;
+                    color: #ffb86b;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
                 Label { text: "Microphone"; color: Theme.muted; font-size: 12px; }
                 ComboBox {
                     model: root.microphones;
@@ -339,6 +346,12 @@ export component MainWindow inherits Window {
                     Label { text: root.call-status + (root.call-peer != "" ? " · @" + root.call-peer : ""); font-size: 16px; font-weight: 700; horizontal-stretch: 1; overflow: elide; }
                     Button { label: "⚙"; clicked => { root.refresh-devices(); root.devices-open = true; } }
                     Button { label: "End"; clicked => { root.call-end(); } }
+                }
+                if root.call-note != "": Label {
+                    text: root.call-note;
+                    color: #ffb86b;
+                    font-size: 12px;
+                    wrap: word-wrap;
                 }
                 Rectangle {
                     vertical-stretch: 1;

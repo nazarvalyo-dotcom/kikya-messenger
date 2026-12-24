@@ -1,6 +1,6 @@
 [package]
 name = "kikya-messenger"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2021"
 
 [dependencies]
@@ -33,6 +33,8 @@ xcap = "0.11"
 
 [target.'cfg(target_os = "android")'.dependencies]
 slint = { version = "1.19", features = ["backend-android-activity-06"] }
+jni = "0.22"
+ndk-context = "0.1"
 
 [package.metadata.android]
 package = "app.kikya.messenger"
