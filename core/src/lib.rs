@@ -49,6 +49,16 @@ pub fn data_dir() -> PathBuf {
     base.unwrap_or_else(|| PathBuf::from(".")).join("KikyaMessenger")
 }
 
+#[derive(Deserialize, Clone, Debug)]
+pub struct Signal {
+    pub id: i64,
+    pub call_id: String,
+    pub from_user: String,
+    pub to_user: String,
+    pub kind: String,
+    pub payload: Value,
+}
+
 pub struct Client {
     pub config: Config,
     agent: ureq::Agent,
@@ -87,6 +97,18 @@ impl Client {
         let status = response.status().as_u16();
         let text = response.body_mut().read_to_string().map_err(|e| e.to_string())?;
         Ok((status, text))
+    }
+
+    fn delete(&self, path: &str) -> Result<()> {
+        let url = format!("{}{path}", self.config.url);
+        let bearer = if self.token.is_empty() { &self.config.key } else { &self.token };
+        let mut response = self.agent.delete(&url)
+            .header("apikey", &self.config.key)
+            .header("Authorization", &format!("Bearer {bearer}"))
+            .call()
+            .map_err(|e| format!("Network error: {e}"))?;
+        response.body_mut().read_to_string().map_err(|e| e.to_string())?;
+        Ok(())
     }
 
     /// Sends the request, refreshing an expired session once.
@@ -189,6 +211,35 @@ impl Client {
     pub fn send(&mut self, recipient: &str, text: &str) -> Result<()> {
         let body = json!({"recipient": recipient, "body": text});
         self.call("/rest/v1/messages", Some(body)).map(drop)
+    }
+
+    /// Call signaling delivered through Supabase Realtime (postgres_changes).
+    pub fn signals(&mut self, since: i64) -> Result<Vec<Signal>> {
+        self.get(&format!("/rest/v1/call_signals?select=*&id=gt.{since}&order=id.asc&limit=100"))
+    }
+
+    /// Highest call signal id currently visible, used as a baseline so stale signals are ignored.
+    pub fn latest_signal_id(&mut self) -> Result<i64> {
+        let rows: Vec<Signal> =
+            self.get("/rest/v1/call_signals?select=*&order=id.desc&limit=1")?;
+        Ok(rows.first().map_or(0, |s| s.id))
+    }
+
+    pub fn signal(&mut self, to: &str, call_id: &str, kind: &str, payload: Value) -> Result<()> {
+        let Some(me) = self.me.clone() else { return Err("Please sign in".into()) };
+        let body = json!({
+            "call_id": call_id, "from_user": me.id, "to_user": to,
+            "kind": kind, "payload": payload,
+        });
+        self.call("/rest/v1/call_signals", Some(body)).map(drop)
+    }
+
+    /// Deletes old signals created by this account so the table stays small.
+    pub fn clear_signals(&mut self, before: &str) {
+        let Some(me) = self.me.as_ref() else { return };
+        let _ = self.delete(
+            &format!("/rest/v1/call_signals?from_user=eq.{}&created_at=lt.{before}", me.id),
+        );
     }
 }
 

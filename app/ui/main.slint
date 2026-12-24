@@ -1,4 +1,4 @@
-import { ListView } from "std-widgets.slint";
+import { ListView, ComboBox } from "std-widgets.slint";
 import { Theme, Glass, Label, Avatar, Button, Field } from "widgets.slint";
 
 export struct Bubble { text: string, time: string, mine: bool }
@@ -27,6 +27,15 @@ export component MainWindow inherits Window {
     in property <string> error;
     in property <[Contact]> contacts;
     in property <[Bubble]> messages;
+    in property <[string]> microphones;
+    in property <[string]> speakers;
+    in property <[string]> video-sources;
+    in property <string> call-status;
+    in property <string> call-peer;
+    in property <bool> has-local-preview;
+    in property <bool> has-remote-video;
+    in-out property <image> local-video;
+    in-out property <image> remote-video;
 
     callback setup(string, string);
     callback auth(bool, string, string, string);
@@ -34,10 +43,22 @@ export component MainWindow inherits Window {
     callback open-chat(string);
     callback send(string) -> bool;
     callback sign-out();
+    callback call-start(bool);
+    callback call-accept();
+    callback call-decline();
+    callback call-end();
+    callback select-mic(int);
+    callback select-speaker(int);
+    callback select-source(int);
+    callback refresh-devices();
 
     property <bool> narrow: root.mobile || self.width < 660px;
     property <bool> list-shown: false;
     property <bool> register: false;
+    property <bool> devices-open: false;
+    in-out property <int> mic-index: 0;
+    in-out property <int> speaker-index: 0;
+    in-out property <int> source-index: 0;
 
     Rectangle { background: @radial-gradient(circle, #7c2cff38 0%, #7c2cff00 75%); }
     Rectangle { background: @linear-gradient(135deg, #8b3cff33 0%, #8b3cff00 38%, #6f6bff00 64%, #6f6bff2e 100%); }
@@ -183,6 +204,9 @@ export component MainWindow inherits Window {
                         Label { text: "@" + root.peer-name; font-size: 16px; font-weight: 600; }
                         Label { text: "Not end-to-end encrypted yet"; color: Theme.muted; font-size: 12px; overflow: elide; }
                     }
+                    Button { label: "📞"; clicked => { root.call-start(false); } }
+                    Button { label: "🎥"; clicked => { root.call-start(true); } }
+                    Button { label: "⚙"; clicked => { root.refresh-devices(); root.devices-open = true; } }
                 }
             }
             list := ListView {
@@ -230,6 +254,134 @@ export component MainWindow inherits Window {
                         label: "➤";
                         primary: true;
                         clicked => { if root.send(message.text) { message.text = ""; } }
+                    }
+                }
+            }
+        }
+    }
+
+    // Real device selection and live local preview (camera, screen or window).
+    if root.devices-open && root.call-status != "Incoming call": Rectangle {
+        background: #00000080;
+        TouchArea { clicked => { root.devices-open = false; } }
+        Glass {
+            width: min(460px, root.width - 32px);
+            height: self.preferred-height;
+            VerticalLayout {
+                padding: 20px;
+                spacing: 12px;
+                HorizontalLayout {
+                    Label { text: "Devices & screen sharing"; font-size: 18px; font-weight: 700; horizontal-stretch: 1; }
+                    Button { label: "↻"; clicked => { root.refresh-devices(); } }
+                    Button { label: "✕"; clicked => { root.devices-open = false; } }
+                }
+                if root.has-local-preview: Rectangle {
+                    height: min(210px, root.height * 0.3);
+                    border-radius: 14px;
+                    clip: true;
+                    background: #000000;
+                    Image { source: root.local-video; width: 100%; height: 100%; image-fit: contain; }
+                }
+                Label { text: "Microphone"; color: Theme.muted; font-size: 12px; }
+                ComboBox {
+                    model: root.microphones;
+                    current-index <=> root.mic-index;
+                    selected => { root.select-mic(root.mic-index); }
+                }
+                Label { text: "Speaker"; color: Theme.muted; font-size: 12px; }
+                ComboBox {
+                    model: root.speakers;
+                    current-index <=> root.speaker-index;
+                    selected => { root.select-speaker(root.speaker-index); }
+                }
+                Label { text: "Camera, screen or window to share"; color: Theme.muted; font-size: 12px; }
+                ComboBox {
+                    model: root.video-sources;
+                    current-index <=> root.source-index;
+                    selected => { root.select-source(root.source-index); }
+                }
+                Label {
+                    text: "Choose a source to preview it live; the selected microphone, speaker and video source are used in calls.";
+                    color: Theme.muted;
+                    font-size: 11px;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+
+    // Incoming call and active call overlay.
+    if root.call-status != "" && (!root.devices-open || root.call-status == "Incoming call"): Rectangle {
+        background: #000000b0;
+        if root.call-status == "Incoming call": Glass {
+            width: min(380px, root.width - 32px);
+            height: self.preferred-height;
+            VerticalLayout {
+                padding: 24px;
+                spacing: 14px;
+                Label { text: "Incoming call"; font-size: 20px; font-weight: 700; horizontal-alignment: center; }
+                Label { text: "@" + root.call-peer; color: Theme.primary; horizontal-alignment: center; }
+                HorizontalLayout {
+                    spacing: 10px;
+                    Button { label: "Decline"; horizontal-stretch: 1; clicked => { root.call-decline(); } }
+                    Button { label: "Accept"; primary: true; horizontal-stretch: 1; clicked => { root.call-accept(); } }
+                }
+            }
+        }
+        if root.call-status != "Incoming call": Glass {
+            width: min(760px, root.width - 28px);
+            height: min(560px, root.height - 28px);
+            VerticalLayout {
+                padding: 14px;
+                spacing: 10px;
+                HorizontalLayout {
+                    spacing: 10px;
+                    Label { text: root.call-status + (root.call-peer != "" ? " · @" + root.call-peer : ""); font-size: 16px; font-weight: 700; horizontal-stretch: 1; overflow: elide; }
+                    Button { label: "⚙"; clicked => { root.refresh-devices(); root.devices-open = true; } }
+                    Button { label: "End"; clicked => { root.call-end(); } }
+                }
+                Rectangle {
+                    vertical-stretch: 1;
+                    border-radius: 16px;
+                    clip: true;
+                    background: #06040c;
+                    if root.has-remote-video: Image { source: root.remote-video; width: 100%; height: 100%; image-fit: contain; }
+                    if !root.has-remote-video: VerticalLayout {
+                        alignment: center;
+                        Label {
+                            text: root.call-status == "Connected" ? "Voice call" : "Connecting media…";
+                            color: Theme.muted;
+                            horizontal-alignment: center;
+                        }
+                    }
+                    if root.has-local-preview: Rectangle {
+                        x: parent.width - 156px;
+                        y: parent.height - 96px;
+                        width: 144px;
+                        height: 84px;
+                        border-radius: 10px;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        clip: true;
+                        background: #000000;
+                        Image { source: root.local-video; width: 100%; height: 100%; image-fit: contain; }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Label { text: "Mic"; color: Theme.muted; font-size: 12px; }
+                    ComboBox {
+                        horizontal-stretch: 1;
+                        model: root.microphones;
+                        current-index <=> root.mic-index;
+                        selected => { root.select-mic(root.mic-index); }
+                    }
+                    Label { text: "Share"; color: Theme.muted; font-size: 12px; }
+                    ComboBox {
+                        horizontal-stretch: 1;
+                        model: root.video-sources;
+                        current-index <=> root.source-index;
+                        selected => { root.select-source(root.source-index); }
                     }
                 }
             }

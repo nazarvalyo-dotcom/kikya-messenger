@@ -1,3 +1,4 @@
+pub mod call;
 pub mod worker;
 
 slint::include_modules!();
@@ -33,8 +34,41 @@ pub fn run() -> Result<(), slint::PlatformError> {
         let text = text.trim();
         !text.is_empty() && t.send(worker::Cmd::Send(text.into())).is_ok()
     });
+    let t = tx.clone();
     ui.on_sign_out(move || {
-        let _ = tx.send(worker::Cmd::SignOut);
+        let _ = t.send(worker::Cmd::SignOut);
+    });
+    let t = tx.clone();
+    ui.on_call_start(move |video| {
+        let _ = t.send(worker::Cmd::CallStart(video));
+    });
+    let t = tx.clone();
+    ui.on_call_accept(move || {
+        let _ = t.send(worker::Cmd::CallAccept);
+    });
+    let t = tx.clone();
+    ui.on_call_decline(move || {
+        let _ = t.send(worker::Cmd::CallDecline);
+    });
+    let t = tx.clone();
+    ui.on_call_end(move || {
+        let _ = t.send(worker::Cmd::CallEnd);
+    });
+    let t = tx.clone();
+    ui.on_select_mic(move |i| {
+        let _ = t.send(worker::Cmd::CallSetMic(i.into()));
+    });
+    let t = tx.clone();
+    ui.on_select_speaker(move |i| {
+        let _ = t.send(worker::Cmd::CallSetSpeaker(i.into()));
+    });
+    let t = tx.clone();
+    ui.on_select_source(move |i| {
+        let _ = t.send(worker::Cmd::CallSetSource(i));
+    });
+    let t = tx.clone();
+    ui.on_refresh_devices(move || {
+        let _ = t.send(worker::Cmd::CallRefresh);
     });
 
     ui.run()

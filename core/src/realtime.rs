@@ -25,7 +25,8 @@ fn session(config: &Config, token: &str, latest: &Mutex<String>, changed: &impl 
     set_timeout(&socket)?;
     let join = json!({"topic": "realtime:kikya", "event": "phx_join", "ref": "1", "join_ref": "1",
         "payload": {"access_token": token, "config": {"postgres_changes":
-            [{"event": "INSERT", "schema": "public", "table": "messages"}]}}});
+            [{"event": "INSERT", "schema": "public", "table": "messages"},
+             {"event": "INSERT", "schema": "public", "table": "call_signals"}]}}});
     socket.send(Message::text(join.to_string()))?;
     let mut beat = Instant::now();
     loop {
