@@ -348,6 +348,31 @@ fn ensure_identity(client: &mut Client, state: &mut State) -> Result<()> {
     Ok(())
 }
 
+/// Restores the account's identity key from its password-encrypted backup (e.g. after a reinstall),
+/// or uploads an encrypted backup of the current key when no usable backup exists yet.
+fn reconcile_identity(client: &mut Client, state: &mut State, password: &str) -> Result<()> {
+    let existing_backup = client.get_key_backup().unwrap_or(None);
+    if let Some(blob) = existing_backup {
+        if let Ok(restored) = crypto::open_backup(&blob, password) {
+            let local = state.identity.as_ref().map(Identity::public_b64);
+            if local.as_deref() != Some(restored.public_b64().as_str()) {
+                restored.save()?;
+                state.identity = Some(restored);
+            }
+            return Ok(());
+        }
+    }
+    if state.identity.is_none() {
+        state.identity = Some(Identity::load_existing().unwrap_or(Identity::load_or_create()?));
+    }
+    // No usable backup (first sign-in with v0.5+, or the password changed): store a fresh one.
+    if let Some(identity) = state.identity.as_ref() {
+        let sealed = crypto::seal_backup(identity, password)?;
+        client.put_key_backup(&sealed)?;
+    }
+    Ok(())
+}
+
 /// Returns the peer's published encryption key, fetching the profile when it is unknown or stale.
 fn peer_key(client: &mut Client, state: &mut State, peer_id: &str) -> Result<String> {
     let known = state
@@ -543,6 +568,7 @@ fn handle(
             *last_signal = -1;
             *state = State::default();
             calls.refresh();
+            reconcile_identity(client, state, &password)?;
             ensure_identity(client, state)?;
             sync(client, state)?;
             refresh_packs(client, state, ctx)?;

@@ -365,6 +365,43 @@ impl Client {
         Ok(())
     }
 
+    /// Returns this account's encrypted identity-key backup, if any.
+    /// The blob is encrypted on the device with the account password (Argon2id + XSalsa20-Poly1305);
+    /// only the owner can read the row (RLS on `key_backups`).
+    pub fn get_key_backup(&mut self) -> Result<Option<String>> {
+        #[derive(Deserialize)]
+        struct Row {
+            backup: String,
+        }
+        let id = self.my_id()?;
+        let rows: Vec<Row> =
+            self.get(&format!("/rest/v1/key_backups?select=backup&user_id=eq.{id}"))?;
+        Ok(rows.into_iter().next().map(|r| r.backup).filter(|b| !b.is_empty()))
+    }
+
+    /// Stores (or replaces) this account's encrypted identity-key backup.
+    pub fn put_key_backup(&mut self, backup: &str) -> Result<()> {
+        let id = self.my_id()?;
+        let payload = serde_json::to_vec(&json!({"user_id": id, "backup": backup})).unwrap_or_default();
+        let extra = [("Prefer", "resolution=merge-duplicates,return=minimal")];
+        let (mut status, mut text) = self.send_raw(
+            "POST", "/rest/v1/key_backups", Some(&payload), Some("application/json"), &extra,
+        )?;
+        if status == 401 && self.me.is_some() {
+            self.resume()?;
+            (status, text) = self.send_raw(
+                "POST", "/rest/v1/key_backups", Some(&payload), Some("application/json"), &extra,
+            )?;
+        }
+        if status >= 300 {
+            return Err(format!(
+                "Key backup failed ({}). Re-run supabase/schema.sql to create key_backups.",
+                error_from(status, &text)
+            ));
+        }
+        Ok(())
+    }
+
     /// Sends a media message: photo, video note or sticker.
     pub fn send_media(
         &mut self, recipient: &str, kind: &str, body: &str, media_url: &str, meta: Value,

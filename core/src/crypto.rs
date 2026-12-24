@@ -4,13 +4,14 @@
 //! for per-message envelopes and XSalsa20-Poly1305 (`crypto_secretbox`) with a fresh random key
 //! for media blobs. There is no custom cryptography here.
 use crate::{data_dir, Result};
+use argon2::{Algorithm, Argon2, Params, Version};
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use crypto_box::{
-    aead::{Aead, AeadCore, OsRng},
+    aead::{rand_core::RngCore, Aead, AeadCore, OsRng},
     PublicKey, SalsaBox, SecretKey,
 };
 use crypto_secretbox::{aead::KeyInit, XSalsa20Poly1305};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::{fs, path::PathBuf};
 
 const ENVELOPE_PREFIX: &str = "k1:";
@@ -49,28 +50,87 @@ impl Identity {
         *self.secret.public_key().as_bytes()
     }
 
-    /// Loads the device identity key, creating and saving a new one on first run.
-    pub fn load_or_create() -> Result<Self> {
+    /// Persists the identity key into the app data folder (0600 on Unix).
+    pub fn save(&self) -> Result<()> {
         let path = Self::file();
-        if let Ok(text) = fs::read_to_string(&path) {
-            if let Ok(id) = Self::from_b64(&text) {
-                return Ok(id);
-            }
-        }
-        let id = Self::generate();
         fs::create_dir_all(data_dir()).map_err(|e| e.to_string())?;
-        fs::write(&path, id.secret_b64()).map_err(|e| e.to_string())?;
+        fs::write(&path, self.secret_b64()).map_err(|e| e.to_string())?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
         }
+        Ok(())
+    }
+
+    /// Loads the device identity key, creating and saving a new one on first run.
+    pub fn load_or_create() -> Result<Self> {
+        if let Some(id) = Self::load_existing() {
+            return Ok(id);
+        }
+        let id = Self::generate();
+        id.save()?;
         Ok(id)
     }
 
     pub fn load_existing() -> Option<Self> {
         fs::read_to_string(Self::file()).ok().and_then(|t| Self::from_b64(&t).ok())
     }
+}
+
+fn random_salt() -> [u8; 16] {
+    let mut salt = [0u8; 16];
+    OsRng.fill_bytes(&mut salt);
+    salt
+}
+
+/// Derives a 256-bit backup key from the account password using Argon2id (default parameters).
+fn derive_backup_key(password: &str, salt: &[u8]) -> Result<[u8; 32]> {
+    let mut out = [0u8; 32];
+    Argon2::new(Algorithm::Argon2id, Version::V0x13, Params::default())
+        .hash_password_into(password.as_bytes(), salt, &mut out)
+        .map_err(|_| "Key derivation failed".to_owned())?;
+    Ok(out)
+}
+
+/// Encrypts the identity key with a password-derived key so it can be restored after a reinstall.
+/// The server stores only this authenticated ciphertext blob.
+pub fn seal_backup(identity: &Identity, password: &str) -> Result<String> {
+    let salt = random_salt();
+    let key = derive_backup_key(password, &salt)?;
+    let cipher = XSalsa20Poly1305::new(&crypto_secretbox::Key::from(key));
+    let nonce = XSalsa20Poly1305::generate_nonce(&mut OsRng);
+    let ct = cipher
+        .encrypt(&nonce, identity.secret_b64().as_bytes())
+        .map_err(|_| "Backup encryption failed".to_owned())?;
+    let mut data = Vec::with_capacity(NONCE_LEN + ct.len());
+    data.extend_from_slice(&nonce);
+    data.extend_from_slice(&ct);
+    let envelope = json!({"v": 1, "salt": B64.encode(salt), "data": B64.encode(data)});
+    Ok(B64.encode(serde_json::to_vec(&envelope).map_err(|e| e.to_string())?))
+}
+
+/// Restores an identity key from a backup produced by [`seal_backup`] using the account password.
+pub fn open_backup(backup_b64: &str, password: &str) -> Result<Identity> {
+    let raw = B64.decode(backup_b64.trim()).map_err(|_| "Invalid key backup".to_owned())?;
+    let envelope: Value = serde_json::from_slice(&raw).map_err(|_| "Invalid key backup".to_owned())?;
+    let salt = B64
+        .decode(envelope["salt"].as_str().unwrap_or_default())
+        .map_err(|_| "Invalid key backup".to_owned())?;
+    let data = B64
+        .decode(envelope["data"].as_str().unwrap_or_default())
+        .map_err(|_| "Invalid key backup".to_owned())?;
+    if data.len() < NONCE_LEN + TAG_LEN {
+        return Err("Invalid key backup".into());
+    }
+    let key = derive_backup_key(password, &salt)?;
+    let cipher = XSalsa20Poly1305::new(&crypto_secretbox::Key::from(key));
+    let (nonce, ct) = data.split_at(NONCE_LEN);
+    let plain = cipher
+        .decrypt(crypto_secretbox::Nonce::from_slice(nonce), ct)
+        .map_err(|_| "Key backup cannot be opened with this password".to_owned())?;
+    let text = String::from_utf8(plain).map_err(|_| "Invalid key backup".to_owned())?;
+    Identity::from_b64(&text)
 }
 
 fn decode_key32(b64: &str) -> Result<[u8; 32]> {
@@ -183,5 +243,23 @@ mod tests {
         let id = Identity::generate();
         let parsed = Identity::from_b64(&id.secret_b64()).unwrap();
         assert_eq!(parsed.public_b64(), id.public_b64());
+    }
+
+    #[test]
+    fn key_backup_restores_only_with_the_right_password() {
+        let id = Identity::generate();
+        let sealed = seal_backup(&id, "correct horse battery").unwrap();
+        assert!(!sealed.contains(&id.secret_b64()));
+        // A fresh backup is randomized (new salt and nonce).
+        assert_ne!(sealed, seal_backup(&id, "correct horse battery").unwrap());
+        let restored = open_backup(&sealed, "correct horse battery").unwrap();
+        assert_eq!(restored.public_b64(), id.public_b64());
+        assert_eq!(restored.secret_b64(), id.secret_b64());
+        assert!(open_backup(&sealed, "wrong password").is_err());
+        let mut broken = sealed.clone().into_bytes();
+        let mid = broken.len() / 2;
+        broken[mid] = if broken[mid] == b'A' { b'B' } else { b'A' };
+        assert!(open_backup(std::str::from_utf8(&broken).unwrap(), "correct horse battery").is_err());
+        assert!(open_backup("not base64!!", "x").is_err());
     }
 }

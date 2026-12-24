@@ -71,12 +71,21 @@ create table if not exists public.installed_packs (
   primary key (user_id, pack_id)
 );
 
+-- Encrypted identity-key backup so a reinstall can restore the same E2EE key by signing in with the password.
+-- The blob is encrypted on the device (Argon2id + XSalsa20-Poly1305); the server never sees the key or password-derived key.
+create table if not exists public.key_backups (
+  user_id uuid primary key references public.profiles on delete cascade,
+  backup text not null,
+  updated_at timestamptz not null default now()
+);
+
 alter table public.profiles enable row level security;
 alter table public.messages enable row level security;
 alter table public.call_signals enable row level security;
 alter table public.sticker_packs enable row level security;
 alter table public.stickers enable row level security;
 alter table public.installed_packs enable row level security;
+alter table public.key_backups enable row level security;
 
 drop policy if exists "signed-in users find profiles" on public.profiles;
 create policy "signed-in users find profiles" on public.profiles for select to authenticated using (true);
@@ -142,6 +151,20 @@ drop policy if exists "uninstall own packs" on public.installed_packs;
 create policy "uninstall own packs" on public.installed_packs for delete to authenticated
   using (user_id = auth.uid());
 
+-- Key backups: strictly owner-only.
+drop policy if exists "read own key backup" on public.key_backups;
+create policy "read own key backup" on public.key_backups for select to authenticated
+  using (user_id = auth.uid());
+drop policy if exists "create own key backup" on public.key_backups;
+create policy "create own key backup" on public.key_backups for insert to authenticated
+  with check (user_id = auth.uid());
+drop policy if exists "update own key backup" on public.key_backups;
+create policy "update own key backup" on public.key_backups for update to authenticated
+  using (user_id = auth.uid()) with check (user_id = auth.uid());
+drop policy if exists "delete own key backup" on public.key_backups;
+create policy "delete own key backup" on public.key_backups for delete to authenticated
+  using (user_id = auth.uid());
+
 -- Table privileges; row level security above still limits which rows are visible.
 grant usage on schema public to authenticated;
 grant select, update on public.profiles to authenticated;
@@ -150,6 +173,7 @@ grant select, insert, delete on public.call_signals to authenticated;
 grant select, insert, update, delete on public.sticker_packs to authenticated;
 grant select, insert, update, delete on public.stickers to authenticated;
 grant select, insert, delete on public.installed_packs to authenticated;
+grant select, insert, update, delete on public.key_backups to authenticated;
 
 create or replace function public.create_profile() returns trigger
 language plpgsql security definer set search_path = '' as $$
