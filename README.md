@@ -60,7 +60,7 @@ A lightweight messenger written in Rust with a Slint UI.
 ## Build
 - Desktop: `cargo build --release -p kikya-messenger`
 - Linux extra packages: `libpipewire-0.3-dev libspa-0.2-dev libasound2-dev libclang-dev clang pkg-config libv4l-dev` plus the usual Slint X11/Wayland libraries.
-- Android (requires Android SDK + NDK): `cargo install cargo-apk2` then `cargo apk2 build --release --target aarch64-linux-android --lib -p kikya-messenger`
+- Android (requires Android SDK + NDK r28 or newer for 16 KB page alignment): `cargo install cargo-apk2` then `cargo apk2 build --release --target aarch64-linux-android --lib -p kikya-messenger`
 - Landing page: `cargo run -p kikya-sitegen` regenerates `docs/index.html` as static HTML (the old inline JavaScript was replaced by this Rust tool).
 - Tests: `cargo test -p kikya-messenger --lib` covers a real loopback WebRTC call (SDP/ICE + Opus/VP8), the photo/sticker renderer and the video-note container/playback.
 

@@ -1,0 +1,8 @@
+# Android 15+ devices can run with 16 KB memory pages (many 2026 flagships do).
+# NDK r28+ builds its own libraries (libc++_shared.so) 16 KB aligned; these linker flags
+# make our Rust native library 16 KB aligned too, while staying compatible with 4 KB devices.
+[target.aarch64-linux-android]
+rustflags = [
+  "-C", "link-arg=-z", "-C", "link-arg=max-page-size=16384",
+  "-C", "link-arg=-z", "-C", "link-arg=common-page-size=16384",
+]
