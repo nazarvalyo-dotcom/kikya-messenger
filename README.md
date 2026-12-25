@@ -53,9 +53,10 @@ A lightweight messenger written in Rust with a Slint UI.
 - No local message/media cache: images are downloaded on demand each session.
 
 ## Setup
-1. Create a [Supabase](https://supabase.com) project and run `supabase/schema.sql` in its SQL Editor (re-run it after updating; it is safe to run again).
+Official builds already include the public Kikya Supabase project (URL + publishable key, which is meant to ship in clients and is protected by row-level security), so a fresh install opens directly on the sign-in screen. To use your own Supabase project instead, create one, run `supabase/schema.sql` in its SQL Editor, and put `{"url":"https://<project>.supabase.co","key":"<publishable key>"}` into `KikyaMessenger/config.json` in the app data folder (or build with `KIKYA_SUPABASE_URL` / `KIKYA_SUPABASE_KEY` set). Never embed a `sb_secret_...` key.
+1. On the Kikya project, run `supabase/schema.sql` in the SQL Editor (re-run it after updating; it is safe to run again).
 2. Disable "Confirm email" in Authentication → Providers → Email.
-3. Enter the Project URL and the publishable key in the app.
+3. Sign in or create an account in the app.
 
 ## Build
 - Desktop: `cargo build --release -p kikya-messenger`

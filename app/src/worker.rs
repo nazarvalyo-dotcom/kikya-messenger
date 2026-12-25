@@ -125,14 +125,24 @@ fn ui_call(ctx: &Ctx, f: impl FnOnce(MainWindow) + Send + 'static) {
     let _ = ctx.ui.upgrade_in_event_loop(f);
 }
 
+/// Public Supabase project used by official builds. The publishable key is designed to ship inside
+/// clients and is protected by row level security on the server; never put a secret key here.
+/// Users can still point the app at their own project by saving a config.json in the data folder.
+const DEFAULT_SUPABASE_URL: &str = "https://qodgetljcalxkgnigeti.supabase.co";
+const DEFAULT_SUPABASE_KEY: &str = "sb_publishable_rAJQ_nIvoBwBvwP_cTJVMA_NxzJi0GW";
+
 fn saved_config() -> Option<Config> {
     let file = fs::read(data_dir().join("config.json")).ok();
-    file.and_then(|b| serde_json::from_slice(&b).ok()).or_else(|| {
-        // Builds shared with friends can have the project baked in.
-        Some(Config {
-            url: option_env!("KIKYA_SUPABASE_URL")?.into(),
-            key: option_env!("KIKYA_SUPABASE_KEY")?.into(),
-        })
+    if let Some(cfg) = file.and_then(|b| serde_json::from_slice::<Config>(&b).ok()) {
+        if !cfg.url.trim().is_empty() && !cfg.key.trim().is_empty() {
+            return Some(cfg);
+        }
+    }
+    // Fresh install (or a build with KIKYA_SUPABASE_* at compile time): use the bundled project
+    // so people see the sign-in screen instead of being asked to connect a Supabase project.
+    Some(Config {
+        url: option_env!("KIKYA_SUPABASE_URL").unwrap_or(DEFAULT_SUPABASE_URL).into(),
+        key: option_env!("KIKYA_SUPABASE_KEY").unwrap_or(DEFAULT_SUPABASE_KEY).into(),
     })
 }
 
