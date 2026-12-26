@@ -3329,7 +3329,7 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
 name = "kikya-core"
-version = "0.5.4"
+version = "0.6.0"
 dependencies = [
  "argon2",
  "base64 0.22.1",
@@ -3344,7 +3344,7 @@ dependencies = [
 
 [[package]]
 name = "kikya-messenger"
-version = "0.5.4"
+version = "0.6.0"
 dependencies = [
  "async-trait",
  "bytes",
@@ -3358,10 +3358,12 @@ dependencies = [
  "rfd",
  "rtc",
  "rusty-opus",
+ "serde",
  "serde_json",
  "slint",
  "slint-build",
  "tokio",
+ "ureq",
  "vp8-decoder",
  "vp8-encoder",
  "webrtc",

@@ -1,14 +1,15 @@
 //! Background thread: all network and media work, so the UI never blocks.
-use crate::{call, media, notes, Bubble, Contact, MainWindow, PackItem, StickerItem};
+use crate::{call, media, notes, updater, Bubble, Contact, MainWindow, PackItem, Person, StickerItem, Theme};
 use crate::media::RawImage;
 use chrono::{DateTime, Local, Utc};
 use image::RgbaImage;
+use serde::{Deserialize, Serialize};
 use kikya_core::{
     crypto::{self, Identity},
     data_dir, realtime, Client, Config, Message, Profile, Result, Sticker, StickerPack,
 };
 use serde_json::{json, Value};
-use slint::{ModelRc, SharedString, VecModel, Weak};
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel, Weak};
 use std::{
     collections::HashMap,
     fs,
@@ -62,6 +63,75 @@ pub enum Cmd {
     EditorSave(String),
     EditorClose,
     MediaReady { url: String, image: Option<RawImage> },
+    SaveSettings { accent: i32, dark: bool, wallpaper: i32, chat_font: f32, compact: bool },
+    SearchPeople(String),
+    OpenPerson(String),
+    UpdateCheck,
+    UpdateInstall,
+    UpdateEvent(updater::UpdateEvent),
+}
+
+/// User interface preferences persisted in `settings.json` in the app data folder.
+#[derive(Serialize, Deserialize, Clone)]
+pub struct Settings {
+    #[serde(default)]
+    pub accent: i32,
+    #[serde(default = "default_true")]
+    pub dark: bool,
+    #[serde(default)]
+    pub wallpaper: i32,
+    #[serde(default = "default_font")]
+    pub chat_font: f32,
+    #[serde(default)]
+    pub compact: bool,
+    /// Highest message id the user has already seen in each chat.
+    #[serde(default)]
+    pub last_read: HashMap<String, i64>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_font() -> f32 {
+    14.0
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self { accent: 0, dark: true, wallpaper: 0, chat_font: 14.0, compact: false, last_read: HashMap::new() }
+    }
+}
+
+fn settings_file() -> std::path::PathBuf {
+    data_dir().join("settings.json")
+}
+
+fn load_settings() -> Settings {
+    fs::read(settings_file())
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+fn store_settings(s: &Settings) {
+    if let Ok(json) = serde_json::to_vec_pretty(s) {
+        let _ = fs::create_dir_all(data_dir());
+        let _ = fs::write(settings_file(), json);
+    }
+}
+
+/// Applies saved preferences (accent, theme, wallpaper, chat text size, density) before the UI runs.
+pub fn apply_saved_settings(ui: &MainWindow) {
+    let s = load_settings();
+    let theme = ui.global::<Theme>();
+    theme.set_accent(s.accent.clamp(0, 7));
+    theme.set_dark(s.dark);
+    theme.set_wallpaper(s.wallpaper.clamp(0, 5));
+    theme.set_chat_font(s.chat_font.clamp(12.0, 18.0));
+    theme.set_compact(s.compact);
+    ui.set_app_version(updater::VERSION.into());
+    ui.set_update_status(format!("Version {}. Press “Check for updates”.", updater::VERSION).into());
 }
 
 struct EditorState {
@@ -105,6 +175,21 @@ struct State {
     note_player: Option<(i64, Arc<AtomicBool>)>,
     identity: Option<Identity>,
     opened: HashMap<i64, Opened>,
+    people: Vec<Profile>,
+    searching: bool,
+    /// The server has the newer schema: E2EE keys, message kinds, media.
+    e2ee: bool,
+    /// We already asked the server about the encryption-key column this session.
+    e2ee_checked: bool,
+    /// The server has the sticker tables and the media bucket works.
+    packs_ok: bool,
+    /// The server has call_signals; probed once per session.
+    calls_ok: bool,
+    calls_checked: bool,
+    /// Highest seen message id per chat, for unread badges.
+    last_read: HashMap<String, i64>,
+    /// Latest update found by the OTA check.
+    update: Option<updater::Update>,
 }
 
 #[derive(Clone)]
@@ -168,6 +253,7 @@ pub fn start(ui: Weak<MainWindow>) -> Sender<Cmd> {
         let token = Arc::new(Mutex::new(String::new()));
         let mut client: Option<Client> = None;
         let mut state = State::default();
+        state.last_read = load_settings().last_read;
         let mut calls = call::Manager::new(ui.clone(), own.clone());
         calls.refresh();
 
@@ -224,7 +310,6 @@ pub fn start(ui: Weak<MainWindow>) -> Sender<Cmd> {
         }
         // -1 means "not initialised yet"; on sign-in/startup it is baselined to the newest signal id.
         let mut last_signal: i64 = -1;
-        let mut signal_poll = Instant::now();
         let mut incoming: Option<(String, String)> = None;
         let mut cleanup = Instant::now();
         let connect = |config: Config| {
@@ -241,59 +326,153 @@ pub fn start(ui: Weak<MainWindow>) -> Sender<Cmd> {
             let _ = own.send(Cmd::Sync);
         }
         show(&ui, client.as_ref(), &mut state, &own);
+        // Automatic OTA check a few seconds after launch; failures stay silent.
+        {
+            let tx = own.clone();
+            thread::spawn(move || {
+                thread::sleep(Duration::from_secs(3));
+                let res = updater::check();
+                let _ = tx.send(Cmd::UpdateEvent(updater::UpdateEvent::Checked(res)));
+            });
+        }
 
-        for cmd in rx {
-            let is_media = matches!(&cmd, Cmd::MediaReady { .. });
-            let background = is_media || matches!(&cmd, Cmd::Sync);
-            if !is_media {
-                let _ = ui.upgrade_in_event_loop(move |ui| ui.set_busy(!background));
-            }
-            let result = match cmd {
-                Cmd::Setup(url, key) => {
-                    let c = connect(Config { url, key });
-                    let saved = save_config(&c.config);
-                    if saved.is_ok() {
-                        client = Some(c);
-                        calls.refresh();
-                    }
-                    saved
-                }
-                cmd => match client.as_mut() {
-                    Some(c) => handle(c, &mut state, &mut calls, &mut incoming, &mut last_signal, &ctx, cmd),
-                    None => match cmd {
-                        Cmd::MediaReady { url, image } => {
-                            state.cache.insert(url, image);
-                            Ok(())
-                        }
-                        _ => Ok(()),
-                    },
-                },
+        let mut last_sync = Instant::now();
+        loop {
+            let cmd = match rx.recv_timeout(Duration::from_millis(350)) {
+                Ok(c) => Some(c),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
             };
-            if let (Some(c), Ok(mut t)) = (&client, token.lock()) {
-                t.clone_from(&c.token);
+            if let Some(cmd) = cmd {
+                let is_media = matches!(&cmd, Cmd::MediaReady { .. });
+                let is_update = matches!(&cmd, Cmd::UpdateEvent(_) | Cmd::UpdateCheck | Cmd::UpdateInstall);
+                let background = is_media || is_update || matches!(&cmd, Cmd::Sync);
+                if !is_media && !is_update {
+                    let _ = ui.upgrade_in_event_loop(move |ui| ui.set_busy(!background));
+                }
+                let result = match cmd {
+                    Cmd::Setup(url, key) => {
+                        let c = connect(Config { url, key });
+                        let saved = save_config(&c.config);
+                        if saved.is_ok() {
+                            client = Some(c);
+                            calls.refresh();
+                        }
+                        saved
+                    }
+                    Cmd::UpdateCheck => {
+                        let tx = own.clone();
+                        thread::spawn(move || {
+                            let res = updater::check();
+                            let _ = tx.send(Cmd::UpdateEvent(updater::UpdateEvent::Checked(res)));
+                        });
+                        Ok(())
+                    }
+                    Cmd::UpdateInstall => {
+                        if let Some(u) = state.update.clone() {
+                            let tx = own.clone();
+                            thread::spawn(move || {
+                                let progress_tx = tx.clone();
+                                let res = updater::download_and_install(&u, &|msg| {
+                                    let _ = progress_tx.send(Cmd::UpdateEvent(updater::UpdateEvent::Status(msg)));
+                                });
+                                let _ = tx.send(Cmd::UpdateEvent(updater::UpdateEvent::Installed(res)));
+                            });
+                        }
+                        Ok(())
+                    }
+                    Cmd::UpdateEvent(ev) => {
+                        apply_update_event(&ui, &mut state, ev);
+                        Ok(())
+                    }
+                    cmd => match client.as_mut() {
+                        Some(c) => handle(c, &mut state, &mut calls, &mut incoming, &mut last_signal, &ctx, cmd),
+                        None => match cmd {
+                            Cmd::MediaReady { url, image } => {
+                                state.cache.insert(url, image);
+                                Ok(())
+                            }
+                            _ => Ok(()),
+                        },
+                    },
+                };
+                if let (Some(c), Ok(mut t)) = (&client, token.lock()) {
+                    t.clone_from(&c.token);
+                }
+                if !is_update {
+                    show(&ui, client.as_ref(), &mut state, &own);
+                    // A background sync must not erase the error of the user's last action.
+                    if !background || result.is_err() {
+                        let error = SharedString::from(result.err().unwrap_or_default());
+                        let _ = ui.upgrade_in_event_loop(move |ui| ui.set_error(error));
+                    }
+                } else if let Err(e) = result {
+                    let _ = ui.upgrade_in_event_loop(move |ui| ui.set_update_status(e.into()));
+                }
             }
-            show(&ui, client.as_ref(), &mut state, &own);
-            // A background sync must not erase the error of the user's last action.
-            if !background || result.is_err() {
-                let error = SharedString::from(result.err().unwrap_or_default());
-                let _ = ui.upgrade_in_event_loop(move |ui| ui.set_error(error));
-            }
-            if signal_poll.elapsed() >= Duration::from_millis(1500) {
-                signal_poll = Instant::now();
-                if let Some(c) = client.as_mut() {
-                    let _ = poll_signals(c, &mut calls, &mut incoming, &mut last_signal);
+            // Fallback polling: messages and call invites still arrive when Realtime
+            // is unavailable or the server does not publish those tables.
+            if last_sync.elapsed() >= Duration::from_millis(2000) {
+                last_sync = Instant::now();
+                if client.as_ref().is_some_and(|c| c.me.is_some()) {
+                    if let Some(c) = client.as_mut() {
+                        let _ = handle(c, &mut state, &mut calls, &mut incoming, &mut last_signal, &ctx, Cmd::Sync);
+                    }
+                    if let (Some(c), Ok(mut t)) = (&client, token.lock()) {
+                        t.clone_from(&c.token);
+                    }
+                    show(&ui, client.as_ref(), &mut state, &own);
                 }
             }
             if cleanup.elapsed() >= Duration::from_secs(180) {
                 cleanup = Instant::now();
                 if let Some(c) = client.as_mut() {
-                    let cutoff = (Utc::now() - chrono::Duration::minutes(5)).to_rfc3339();
-                    c.clear_signals(&cutoff);
+                    if state.calls_ok {
+                        let cutoff = (Utc::now() - chrono::Duration::minutes(5)).to_rfc3339();
+                        c.clear_signals(&cutoff);
+                    }
                 }
             }
         }
     });
     tx
+}
+
+fn apply_update_event(ui: &Weak<MainWindow>, state: &mut State, ev: updater::UpdateEvent) {
+    match ev {
+        updater::UpdateEvent::Checked(Ok(Some(u))) => {
+            state.update = Some(u.clone());
+            let status = format!("Version {} is available.", u.version);
+            let version = u.version.clone();
+            let _ = ui.upgrade_in_event_loop(move |ui| {
+                ui.set_update_available(true);
+                ui.set_update_version(version.into());
+                ui.set_update_status(status.into());
+            });
+        }
+        updater::UpdateEvent::Checked(Ok(None)) => {
+            state.update = None;
+            let _ = ui.upgrade_in_event_loop(move |ui| {
+                ui.set_update_available(false);
+                ui.set_update_version(SharedString::new());
+                ui.set_update_status(format!("You are up to date (version {}).", updater::VERSION).into());
+            });
+        }
+        updater::UpdateEvent::Checked(Err(e)) => {
+            let _ = ui.upgrade_in_event_loop(move |ui| ui.set_update_status(e.into()));
+        }
+        updater::UpdateEvent::Status(s) => {
+            let _ = ui.upgrade_in_event_loop(move |ui| ui.set_update_status(s.into()));
+        }
+        updater::UpdateEvent::Installed(Ok(())) => {
+            let _ = ui.upgrade_in_event_loop(move |ui| {
+                ui.set_update_status("Update downloaded — confirm the installation on your device.".into());
+            });
+        }
+        updater::UpdateEvent::Installed(Err(e)) => {
+            let _ = ui.upgrade_in_event_loop(move |ui| ui.set_update_status(e.into()));
+        }
+    }
 }
 
 fn make_image(w: u32, h: u32, rgba: Vec<u8>) -> slint::Image {
@@ -342,7 +521,9 @@ fn ensure_image(
     });
 }
 
-/// Loads this device's encryption key and publishes its public half if the server does not have it.
+/// Loads this device's encryption key and publishes its public half if the server has it.
+/// On an older server schema (no `profiles.public_key`) this quietly turns encryption off
+/// instead of failing sign-in or sync; text chats keep working.
 fn ensure_identity(client: &mut Client, state: &mut State) -> Result<()> {
     if client.me.is_none() {
         return Ok(());
@@ -352,33 +533,48 @@ fn ensure_identity(client: &mut Client, state: &mut State) -> Result<()> {
     }
     let pubkey = state.identity.as_ref().map(Identity::public_b64).unwrap_or_default();
     let published = client.me.as_ref().and_then(|p| p.public_key.clone());
-    if published.as_deref() != Some(pubkey.as_str()) {
-        client.set_public_key(&pubkey)?;
+    if published.as_deref() == Some(pubkey.as_str()) {
+        state.e2ee = true;
+        state.e2ee_checked = true;
+        return Ok(());
+    }
+    if state.e2ee_checked && !state.e2ee {
+        return Ok(());
+    }
+    state.e2ee_checked = true;
+    match client.set_public_key(&pubkey) {
+        Ok(()) => state.e2ee = true,
+        Err(_) => state.e2ee = false,
     }
     Ok(())
 }
 
 /// Restores the account's identity key from its password-encrypted backup (e.g. after a reinstall),
 /// or uploads an encrypted backup of the current key when no usable backup exists yet.
+/// Key backup is best-effort: an older server without the `key_backups` table just skips it.
 fn reconcile_identity(client: &mut Client, state: &mut State, password: &str) -> Result<()> {
-    let existing_backup = client.get_key_backup().unwrap_or(None);
-    if let Some(blob) = existing_backup {
-        if let Ok(restored) = crypto::open_backup(&blob, password) {
-            let local = state.identity.as_ref().map(Identity::public_b64);
-            if local.as_deref() != Some(restored.public_b64().as_str()) {
-                restored.save()?;
-                state.identity = Some(restored);
-            }
-            return Ok(());
-        }
-    }
     if state.identity.is_none() {
         state.identity = Some(Identity::load_existing().unwrap_or(Identity::load_or_create()?));
     }
-    // No usable backup (first sign-in with v0.5+, or the password changed): store a fresh one.
+    match client.get_key_backup() {
+        Ok(Some(blob)) => {
+            if let Ok(restored) = crypto::open_backup(&blob, password) {
+                let local = state.identity.as_ref().map(Identity::public_b64);
+                if local.as_deref() != Some(restored.public_b64().as_str()) && restored.save().is_ok() {
+                    state.identity = Some(restored);
+                }
+            }
+            return Ok(());
+        }
+        Ok(None) => {}
+        // No key_backups table on this server: keep the local key, skip the backup.
+        Err(_) => return Ok(()),
+    }
+    // No usable backup (first sign-in, or the password changed): store a fresh one if possible.
     if let Some(identity) = state.identity.as_ref() {
-        let sealed = crypto::seal_backup(identity, password)?;
-        client.put_key_backup(&sealed)?;
+        if let Ok(sealed) = crypto::seal_backup(identity, password) {
+            let _ = client.put_key_backup(&sealed);
+        }
     }
     Ok(())
 }
@@ -404,17 +600,38 @@ fn peer_key(client: &mut Client, state: &mut State, peer_id: &str) -> Result<Str
     } else {
         state.contacts.push(profile);
     }
-    key.ok_or_else(|| {
-        "This contact has not signed in with the protected version yet, so their encryption key is unknown. Ask them to sign in once.".into()
-    })
+    key.ok_or_else(|| "This contact has no encryption key yet".into())
 }
 
 /// Seals a JSON payload end-to-end for `recipient` and stores only the ciphertext on the server.
+/// Falls back to a normal message when encryption is not available (old server schema or a
+/// contact that never published a key), so chatting never gets stuck on key errors.
 fn send_sealed(client: &mut Client, state: &mut State, recipient: &str, payload: Value) -> Result<()> {
-    let key = peer_key(client, state, recipient)?;
-    let identity = state.identity.as_ref().ok_or("Encryption key is not loaded")?;
-    let envelope = crypto::seal_envelope(identity, &key, &payload)?;
-    client.send_encrypted(recipient, &envelope)
+    let kind = payload["kind"].as_str().unwrap_or("text").to_owned();
+    if state.e2ee {
+        if let Ok(key) = peer_key(client, state, recipient) {
+            if let Some(identity) = state.identity.as_ref() {
+                if let Ok(envelope) = crypto::seal_envelope(identity, &key, &payload) {
+                    match client.send_encrypted(recipient, &envelope) {
+                        Ok(()) => return Ok(()),
+                        Err(e) if kind == "text" => { let _ = e; }
+                        Err(e) => return Err(e),
+                    }
+                }
+            }
+        }
+    }
+    if kind == "text" {
+        return client.send(recipient, payload["text"].as_str().unwrap_or(""));
+    }
+    if kind == "sticker" {
+        // Sticker files are public by design, so a plain media message is fine here.
+        let url = payload["url"].as_str().unwrap_or("");
+        if !url.is_empty() {
+            return client.send_media(recipient, "sticker", "", url, payload["meta"].clone());
+        }
+    }
+    Err("Attachments need the updated server database (run supabase/schema.sql).".into())
 }
 
 fn opened_from_payload(v: &Value) -> Opened {
@@ -435,7 +652,7 @@ fn opened_for(state: &State, m: &Message) -> Opened {
         }
         return Opened {
             kind: "locked".into(),
-            text: "🔒 Encrypted message that cannot be decrypted on this device".into(),
+            text: "Can't read this message on this device".into(),
             ..Default::default()
         };
     }
@@ -487,9 +704,24 @@ fn refresh_packs(client: &mut Client, state: &mut State, ctx: &Ctx) -> Result<()
     if client.me.is_none() {
         return Ok(());
     }
-    state.my_packs = client.my_packs().unwrap_or_default();
-    state.store_packs = client.store_packs().unwrap_or_default();
-    state.installed = client.installed_packs().unwrap_or_default();
+    match client.my_packs() {
+        Ok(packs) => {
+            state.packs_ok = true;
+            state.my_packs = packs;
+            state.store_packs = client.store_packs().unwrap_or_default();
+            state.installed = client.installed_packs().unwrap_or_default();
+        }
+        Err(_) => {
+            // Older server without the sticker tables: hide the store until it is updated.
+            state.packs_ok = false;
+            state.my_packs.clear();
+            state.store_packs.clear();
+            state.installed.clear();
+            state.stickers.clear();
+            state.packs_loaded = true;
+            return Ok(());
+        }
+    }
 
     let mut owners: Vec<String> = state.store_packs.iter().map(|p| p.owner.clone()).collect();
     owners.sort();
@@ -561,11 +793,64 @@ fn refresh_packs(client: &mut Client, state: &mut State, ctx: &Ctx) -> Result<()
     Ok(())
 }
 
+/// Detects optional server features once per session so the UI can hide what
+/// the connected Supabase project does not have yet.
+fn probe_features(client: &mut Client, state: &mut State) {
+    if !state.calls_checked {
+        state.calls_ok = client.calls_available();
+        state.calls_checked = true;
+    }
+}
+
+/// Remembers that everything currently loaded in `peer` has been seen and
+/// persists it for unread badges across restarts.
+fn mark_read(state: &mut State, peer: &str) {
+    if peer.is_empty() {
+        return;
+    }
+    let max_id = state
+        .messages
+        .iter()
+        .filter(|m| m.sender == peer || m.recipient == peer)
+        .map(|m| m.id)
+        .max()
+        .unwrap_or(0);
+    let entry = state.last_read.entry(peer.to_owned()).or_insert(0);
+    if max_id > *entry {
+        *entry = max_id;
+        let mut s = load_settings();
+        s.last_read = state.last_read.clone();
+        store_settings(&s);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn handle(
     client: &mut Client, state: &mut State, calls: &mut call::Manager,
     incoming: &mut Option<(String, String)>, last_signal: &mut i64, ctx: &Ctx, cmd: Cmd,
 ) -> Result<()> {
+    if !state.packs_ok
+        && matches!(
+            &cmd,
+            Cmd::SendSticker(_)
+                | Cmd::OpenPack(_)
+                | Cmd::TogglePublish(_)
+                | Cmd::DeletePack(_)
+                | Cmd::InstallPack(_)
+                | Cmd::UninstallPack(_)
+                | Cmd::CreatePack(..)
+                | Cmd::DeleteSticker(_)
+                | Cmd::EditorOpen(_)
+                | Cmd::EditorPick
+                | Cmd::EditorPreview { .. }
+                | Cmd::EditorSave(_)
+        )
+    {
+        return Err("Stickers need the updated server database (run supabase/schema.sql).".into());
+    }
+    if !state.packs_ok && matches!(&cmd, Cmd::StickerPanel(_) | Cmd::StoreOpen) {
+        return Ok(());
+    }
     match cmd {
         Cmd::Auth { register, email, password, username } => {
             calls.hangup();
@@ -576,10 +861,15 @@ fn handle(
                 client.sign_in(&email, &password)?;
             }
             *last_signal = -1;
+            let last_read = std::mem::take(&mut state.last_read);
             *state = State::default();
+            state.last_read = last_read;
             calls.refresh();
+            // Both are best-effort: an older server without key tables must not
+            // block sign-in — the app just works in plain-text mode there.
             reconcile_identity(client, state, &password)?;
             ensure_identity(client, state)?;
+            probe_features(client, state);
             sync(client, state)?;
             refresh_packs(client, state, ctx)?;
             Ok(())
@@ -590,10 +880,14 @@ fn handle(
             if !state.contacts.iter().any(|c| c.id == found.id) {
                 state.contacts.push(found);
             }
+            let peer = state.open.clone();
+            mark_read(state, &peer);
             Ok(())
         }
         Cmd::Open(id) => {
             state.open = id;
+            let peer = state.open.clone();
+            mark_read(state, &peer);
             Ok(())
         }
         Cmd::Send(text) => {
@@ -608,15 +902,19 @@ fn handle(
             if client.me.is_none() && client.resume().is_err() {
                 return Ok(());
             }
-            if *last_signal < 0 {
+            probe_features(client, state);
+            ensure_identity(client, state)?;
+            if *last_signal < 0 && state.calls_ok {
                 *last_signal = client.latest_signal_id().unwrap_or(0);
             }
-            ensure_identity(client, state)?;
             sync(client, state)?;
             if !state.packs_loaded {
-                refresh_packs(client, state, ctx)?;
+                let _ = refresh_packs(client, state, ctx);
             }
-            poll_signals(client, calls, incoming, last_signal)
+            if state.calls_ok && poll_signals(client, calls, incoming, last_signal).is_err() {
+                // Signaling is optional; a hiccup must not pop an error over the chat.
+            }
+            Ok(())
         }
         Cmd::SignOut => {
             calls.hangup();
@@ -632,6 +930,9 @@ fn handle(
         Cmd::CallStart(with_video) => {
             if client.me.is_none() {
                 return Err("Please sign in".into());
+            }
+            if !state.calls_ok {
+                return Err("Calls need the updated server database (run supabase/schema.sql).".into());
             }
             if state.open.is_empty() {
                 return Err("Select a chat first".into());
@@ -704,6 +1005,9 @@ fn handle(
             return Err("Photo picking is not available on Android yet".into());
             #[cfg(not(target_os = "android"))]
             {
+                if !state.e2ee {
+                    return Err("Photos need the updated server database (run supabase/schema.sql).".into());
+                }
                 if state.open.is_empty() {
                     return Err("Select a chat first".into());
                 }
@@ -722,6 +1026,9 @@ fn handle(
             }
         }
         Cmd::RecordStart => {
+            if !state.e2ee {
+                return Err("Video notes need the updated server database (run supabase/schema.sql).".into());
+            }
             if state.open.is_empty() {
                 return Err("Select a chat first".into());
             }
@@ -1032,7 +1339,50 @@ fn handle(
             state.cache.insert(url, image);
             Ok(())
         }
-        Cmd::Setup(..) => Ok(()),
+        Cmd::SaveSettings { accent, dark, wallpaper, chat_font, compact } => {
+            let mut s = load_settings();
+            s.accent = accent.clamp(0, 7);
+            s.dark = dark;
+            s.wallpaper = wallpaper.clamp(0, 5);
+            s.chat_font = chat_font.clamp(12.0, 18.0);
+            s.compact = compact;
+            store_settings(&s);
+            Ok(())
+        }
+        Cmd::SearchPeople(query) => {
+            if client.me.is_none() {
+                state.people.clear();
+                return Ok(());
+            }
+            state.searching = true;
+            let result = client.search_users(&query);
+            state.searching = false;
+            match result {
+                Ok(list) => {
+                    state.people = list;
+                    Ok(())
+                }
+                Err(e) => {
+                    state.people.clear();
+                    Err(e)
+                }
+            }
+        }
+        Cmd::OpenPerson(id) => {
+            let found = match state.people.iter().find(|p| p.id == id).cloned() {
+                Some(p) => Some(p),
+                None => client.profiles(&[id.as_str()])?.into_iter().next(),
+            };
+            let Some(profile) = found else { return Err("Profile not found".into()); };
+            if !state.contacts.iter().any(|c| c.id == profile.id) {
+                state.contacts.push(profile.clone());
+            }
+            state.open = profile.id;
+            let peer = state.open.clone();
+            mark_read(state, &peer);
+            Ok(())
+        }
+        Cmd::Setup(..) | Cmd::UpdateCheck | Cmd::UpdateInstall | Cmd::UpdateEvent(_) => Ok(()),
     }
 }
 
@@ -1116,6 +1466,8 @@ fn sync(client: &mut Client, state: &mut State) -> Result<()> {
             }
         }
     }
+    let open = state.open.clone();
+    mark_read(state, &open);
     Ok(())
 }
 
@@ -1123,6 +1475,21 @@ fn time(stamp: &str) -> String {
     DateTime::parse_from_rfc3339(stamp)
         .map(|t| t.with_timezone(&Local).format("%H:%M").to_string())
         .unwrap_or_default()
+}
+
+/// "Today" / "Yesterday" / DD.MM.YYYY for day separators in a chat.
+fn day_label(stamp: &str) -> String {
+    let Ok(t) = DateTime::parse_from_rfc3339(stamp) else { return String::new() };
+    let local = t.with_timezone(&Local);
+    let today = Local::now().date_naive();
+    let date = local.date_naive();
+    if date == today {
+        "Today".into()
+    } else if Some(date) == today.pred_opt() {
+        "Yesterday".into()
+    } else {
+        local.format("%d.%m.%Y").to_string()
+    }
 }
 
 fn fmt_duration(ms: u64) -> String {
@@ -1141,10 +1508,10 @@ fn model<T: Clone + 'static>(items: Vec<T>) -> ModelRc<T> {
 fn message_preview(state: &State, m: &Message) -> String {
     let op = opened_for(state, m);
     match op.kind.as_str() {
-        "photo" => "📷 Photo".into(),
-        "video_note" => "⭕ Video note".into(),
-        "sticker" => "😀 Sticker".into(),
-        "locked" => "🔒 Encrypted message".into(),
+        "photo" => "Photo".into(),
+        "video_note" => "Video note".into(),
+        "sticker" => "Sticker".into(),
+        "locked" => "Encrypted message".into(),
         _ => op.text.replace('\n', " "),
     }
 }
@@ -1190,15 +1557,24 @@ fn show(ui: &Weak<MainWindow>, client: Option<&Client>, state: &mut State, own: 
     }
 
     // Newest conversation first; freshly added contacts on top.
+    let last_read = &state.last_read;
     let mut chats: Vec<(i64, Contact)> = state.contacts.iter().map(|c| {
         let last = state.messages.iter().rev().find(|m| m.peer(&my_id) == c.id);
-        let preview = last.map_or_else(|| "Say hello".to_owned(), |m| message_preview(state, m));
+        let preview = last.map_or_else(|| "Say hello 👋".to_owned(), |m| message_preview(state, m));
+        let seen = last_read.get(&c.id).copied().unwrap_or(0);
+        let unread = state
+            .messages
+            .iter()
+            .filter(|m| m.sender == c.id && m.id > seen)
+            .count()
+            .min(99) as i32;
         (last.map_or(i64::MAX, |m| m.id), Contact {
             id: c.id.as_str().into(),
             name: c.username.as_str().into(),
             initial: initial(&c.username),
             preview: preview.into(),
             time: last.map_or_else(String::new, |m| time(&m.created_at)).into(),
+            unread,
         })
     }).collect();
     chats.sort_by_key(|c| std::cmp::Reverse(c.0));
@@ -1208,31 +1584,49 @@ fn show(ui: &Weak<MainWindow>, client: Option<&Client>, state: &mut State, own: 
         url.and_then(|u| state.cache.get(u)).and_then(|o| o.clone())
     };
 
-    let bubbles: Vec<BubbleData> = state.messages.iter()
-        .filter(|m| m.peer(&my_id) == state.open)
-        .map(|m| {
-            let op = opened_for(state, m);
-            let kind = op.kind.as_str();
-            let url = match kind {
-                "photo" | "sticker" => op.url.as_deref(),
-                "video_note" => op.meta["thumb"].as_str(),
-                _ => None,
-            };
-            let meta = if kind == "video_note" {
-                fmt_duration(op.meta["dur_ms"].as_u64().unwrap_or(0))
-            } else {
-                String::new()
-            };
-            BubbleData {
-                id: m.id as i32,
-                text: op.text.clone(),
-                time: time(&m.created_at),
-                mine: m.sender == my_id,
-                kind: kind.to_owned(),
-                image: raw(url),
-                meta,
-            }
-        })
+    let mut bubbles: Vec<BubbleData> = Vec::new();
+    let mut last_day = String::new();
+    for m in state.messages.iter().filter(|m| m.peer(&my_id) == state.open) {
+        let day = day_label(&m.created_at);
+        if !day.is_empty() && day != last_day {
+            last_day = day.clone();
+            bubbles.push(BubbleData {
+                id: -(bubbles.len() as i32 + 1),
+                text: day,
+                time: String::new(),
+                mine: false,
+                kind: "day".into(),
+                image: None,
+                meta: String::new(),
+            });
+        }
+        let op = opened_for(state, m);
+        let kind = op.kind.as_str();
+        let url = match kind {
+            "photo" | "sticker" => op.url.as_deref(),
+            "video_note" => op.meta["thumb"].as_str(),
+            _ => None,
+        };
+        let meta = if kind == "video_note" {
+            fmt_duration(op.meta["dur_ms"].as_u64().unwrap_or(0))
+        } else {
+            String::new()
+        };
+        bubbles.push(BubbleData {
+            id: m.id as i32,
+            text: op.text.clone(),
+            time: time(&m.created_at),
+            mine: m.sender == my_id,
+            kind: kind.to_owned(),
+            image: raw(url),
+            meta,
+        });
+    }
+
+    let people_items: Vec<(String, String, String)> = state
+        .people
+        .iter()
+        .map(|p| (p.id.clone(), p.username.clone(), initial(&p.username).to_string()))
         .collect();
 
     let pack_item = |p: &StickerPack, mine: bool| -> PackData {
@@ -1302,6 +1696,8 @@ fn show(ui: &Weak<MainWindow>, client: Option<&Client>, state: &mut State, own: 
     let my_name: SharedString = me.map_or_else(String::new, |p| p.username).into();
     let signed_in = !my_id.is_empty();
     let selected_pack = state.selected_pack as i32;
+    let (encrypted, media_ok, stickers_ok, calls_ok) =
+        (state.e2ee, state.e2ee, state.packs_ok, state.calls_ok);
 
     // Slint images are not Send: build every model on the UI thread from sendable raw pixels.
     let _ = ui.upgrade_in_event_loop(move |ui| {
@@ -1331,6 +1727,11 @@ fn show(ui: &Weak<MainWindow>, client: Option<&Client>, state: &mut State, own: 
                 StickerItem { id: s.id, pack: s.pack, image, has_image }
             }).collect()
         };
+        let people = people_items.into_iter().map(|(id, name, initial)| Person {
+            id: id.into(),
+            name: name.into(),
+            initial: initial.into(),
+        }).collect();
         ui.set_configured(configured);
         ui.set_my_name(my_name);
         ui.set_contacts(model(contacts));
@@ -1339,6 +1740,11 @@ fn show(ui: &Weak<MainWindow>, client: Option<&Client>, state: &mut State, own: 
         ui.set_peer_name(name);
         ui.set_active(active);
         ui.set_busy(false);
+        ui.set_people(model(people));
+        ui.set_encrypted(encrypted);
+        ui.set_media_ok(media_ok);
+        ui.set_stickers_ok(stickers_ok);
+        ui.set_calls_ok(calls_ok);
         ui.set_store_packs(model(packs(store_items)));
         ui.set_my_packs(model(packs(my_items)));
         ui.set_pack_stickers(model(stickers(pack_stickers)));

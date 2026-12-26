@@ -323,6 +323,39 @@ impl Client {
         self.get(&format!("/rest/v1/profiles?id=in.({})", ids.join(",")))
     }
 
+    /// Finds people by a username fragment, or lists some profiles when the query is empty.
+    /// Only signed-in users can call it (RLS on `profiles`) and the current account is excluded.
+    pub fn search_users(&mut self, query: &str) -> Result<Vec<Profile>> {
+        let me = self.my_id()?;
+        let q: String = query
+            .trim()
+            .trim_start_matches('@')
+            .to_lowercase()
+            .chars()
+            .filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '_')
+            .take(20)
+            .collect();
+        // `select=*` keeps this working on both the old profiles table (without
+        // public_key) and the updated one.
+        let path = if q.is_empty() {
+            format!("/rest/v1/profiles?id=neq.{me}&order=username.asc&limit=30")
+        } else {
+            format!("/rest/v1/profiles?id=neq.{me}&username=ilike.*{q}*&order=username.asc&limit=30")
+        };
+        self.get(&path)
+    }
+
+    /// Checks whether the messages table has the newer columns (kind, media_url, meta).
+    /// Used to keep the app working against an older Supabase schema.
+    pub fn messages_schema_current(&mut self) -> bool {
+        self.get::<Vec<Value>>("/rest/v1/messages?select=id,kind&limit=1").is_ok()
+    }
+
+    /// Checks whether the call signaling table exists and is readable.
+    pub fn calls_available(&mut self) -> bool {
+        self.signals(0).is_ok()
+    }
+
     /// The latest 500 messages of this account, oldest first.
     pub fn messages(&mut self) -> Result<Vec<Message>> {
         let mut list: Vec<Message> = self.get("/rest/v1/messages?order=id.desc&limit=500")?;

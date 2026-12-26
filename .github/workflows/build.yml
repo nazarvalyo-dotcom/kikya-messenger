@@ -46,11 +46,25 @@ jobs:
         with:
           packages: 'platforms;android-34 build-tools;34.0.0 ndk;30.0.16248370'
       - run: cargo install cargo-apk2 --locked
-      - run: |
+      - name: Prepare stable signing key (needed for OTA updates)
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/kikya.keystore"
+            echo "CARGO_APK_RELEASE_KEYSTORE=$RUNNER_TEMP/kikya.keystore" >> "$GITHUB_ENV"
+            echo "CARGO_APK_RELEASE_KEYSTORE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "Using the repository signing key from secrets."
+          else
+            echo "::warning::ANDROID_KEYSTORE_BASE64 is not set; this APK gets a throw-away signature and will NOT install as an OTA update over previous releases."
+            keytool -genkeypair -keystore "$RUNNER_TEMP/kikya.keystore" -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Kikya" -noprompt
+            echo "CARGO_APK_RELEASE_KEYSTORE=$RUNNER_TEMP/kikya.keystore" >> "$GITHUB_ENV"
+            echo "CARGO_APK_RELEASE_KEYSTORE_PASSWORD=android" >> "$GITHUB_ENV"
+          fi
+      - name: Build release APK
+        run: |
           export ANDROID_NDK_ROOT="$ANDROID_HOME/ndk/30.0.16248370"
-          keytool -genkeypair -keystore "$RUNNER_TEMP/kikya.keystore" -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Kikya" -noprompt
-          export CARGO_APK_RELEASE_KEYSTORE="$RUNNER_TEMP/kikya.keystore"
-          export CARGO_APK_RELEASE_KEYSTORE_PASSWORD=android
           cargo apk2 build --release --target aarch64-linux-android --lib -p kikya-messenger
       - name: Verify native libraries (16 KB alignment, no unresolved libc++ symbols)
         run: |

@@ -1,23 +1,49 @@
-// Kikya design system: liquid glass — layered translucency, specular edges, soft colored glow,
-// animated ambient light and springy controls. (Slint has no real backdrop blur; the glass is
-// built from layered gradients, highlights, borders and shadows.)
+// Kikya design system: liquid glass with customizable accent, wallpaper, text size and density.
+// Slint has no real backdrop blur; the glass is built from layered gradients, highlights, borders
+// and shadows. All icons are vector paths (icons.slint), so no emoji font is required.
+import { Icon } from "icons.slint";
+
 export global Theme {
     in-out property <bool> dark: true;
-    out property <color> primary: dark ? #c4b5fd : #6d3cf5;
-    out property <color> accent: dark ? #7dd3fc : #2563eb;
-    out property <color> surface: dark ? #070510 : #eef0ff;
+    in-out property <int> accent: 0;
+    in-out property <int> wallpaper: 0;
+    in-out property <float> chat-font: 14;
+    in-out property <bool> compact: false;
+
+    out property <brush> brand:
+        accent == 0 ? @linear-gradient(135deg, #a855f7 0%, #6d5cff 52%, #38bdf8 100%)
+        : accent == 1 ? @linear-gradient(135deg, #22d3ee 0%, #3b82f6 52%, #6366f1 100%)
+        : accent == 2 ? @linear-gradient(135deg, #fb7185 0%, #f97316 52%, #f59e0b 100%)
+        : accent == 3 ? @linear-gradient(135deg, #34d399 0%, #10b981 52%, #84cc16 100%)
+        : accent == 4 ? @linear-gradient(135deg, #f472b6 0%, #ec4899 52%, #a855f7 100%)
+        : accent == 5 ? @linear-gradient(135deg, #fcd34d 0%, #f59e0b 52%, #ea580c 100%)
+        : accent == 6 ? @linear-gradient(135deg, #67e8f9 0%, #06b6d4 52%, #818cf8 100%)
+        : @linear-gradient(135deg, #d4d4d8 0%, #71717a 52%, #3f3f46 100%);
+    out property <color> primary:
+        accent == 0 ? (dark ? #c4b5fd : #6d3cf5)
+        : accent == 1 ? (dark ? #7dd3fc : #0284c7)
+        : accent == 2 ? (dark ? #fdba74 : #ea580c)
+        : accent == 3 ? (dark ? #6ee7b7 : #059669)
+        : accent == 4 ? (dark ? #f9a8d4 : #db2777)
+        : accent == 5 ? (dark ? #fcd34d : #d97706)
+        : accent == 6 ? (dark ? #a5f3fc : #0891b2)
+        : (dark ? #d4d4d8 : #3f3f46);
+    out property <color> surface: wallpaper == 4 ? (dark ? #04050c : #f2f3fb) : wallpaper == 5 ? (dark ? #09090b : #f1f1f4) : (dark ? #070510 : #eef0ff);
     out property <color> text: dark ? #f5f3ff : #120c24;
     out property <color> muted: dark ? #a7a1c2 : #6b6488;
-    out property <color> glass: dark ? #1b1633b8 : #ffffffc4;
-    out property <color> glass-strong: dark ? #221b40e6 : #fffffff2;
+    out property <color> glass: dark ? #1b1633b8 : #ffffffc8;
+    out property <color> glass-strong: dark ? #221b40e6 : #fffffff5;
     out property <color> border: dark ? #ffffff26 : #ffffffd9;
     out property <color> hairline: dark ? #ffffff14 : #ffffffb8;
     out property <color> field: dark ? #ffffff0f : #5a3cc812;
     out property <color> danger: #ff5c7c;
     out property <color> warning: #ffb86b;
     out property <color> soft: primary.with-alpha(0.16);
-    out property <brush> brand: @linear-gradient(135deg, #a855f7 0%, #6d5cff 52%, #38bdf8 100%);
     out property <brush> sheen: @linear-gradient(155deg, #ffffff30 0%, #ffffff10 18%, #ffffff00 46%, #ffffff00 74%, #ffffff0e 100%);
+
+    out property <color> blob-1: wallpaper == 0 ? #8b5cf666 : wallpaper == 1 ? #fb71855c : wallpaper == 2 ? #22d3ee59 : wallpaper == 3 ? #34d39959 : wallpaper == 4 ? #4338ca4d : #a1a1aa2e;
+    out property <color> blob-2: wallpaper == 0 ? #38bdf84d : wallpaper == 1 ? #f973164d : wallpaper == 2 ? #3b82f64d : wallpaper == 3 ? #84cc1640 : wallpaper == 4 ? #1d4ed84d : #71717a26;
+    out property <color> blob-3: wallpaper == 0 ? #f472b64d : wallpaper == 1 ? #a855f740 : wallpaper == 2 ? #14b8a647 : wallpaper == 3 ? #10b98147 : wallpaper == 4 ? #7c3aed40 : #d4d4d81f;
 }
 
 export component Glass inherits Rectangle {
@@ -28,9 +54,8 @@ export component Glass inherits Rectangle {
     drop-shadow-blur: 42px;
     drop-shadow-color: #00000066;
     drop-shadow-offset-y: 14px;
-    // Liquid sheen across the surface.
+    animate background, border-color { duration: 400ms; }
     Rectangle { border-radius: parent.border-radius; background: Theme.sheen; }
-    // Top specular highlight.
     Rectangle {
         x: 22px;
         y: 0px;
@@ -38,7 +63,6 @@ export component Glass inherits Rectangle {
         height: 1px;
         background: @linear-gradient(90deg, #ffffff00 0%, #ffffff70 25%, #ffffffa8 50%, #ffffff70 75%, #ffffff00 100%);
     }
-    // Subtle iridescent inner glow along the bottom edge.
     Rectangle {
         x: 18px;
         y: parent.height - 1px;
@@ -70,13 +94,14 @@ export component Avatar inherits Rectangle {
 
 export component Button inherits Rectangle {
     in property <string> label;
+    in property <string> icon;
     in property <bool> primary;
     in property <bool> danger;
     in property <bool> active;
     in property <bool> enabled: true;
     callback clicked;
     height: 42px;
-    min-width: max(42px, caption.preferred-width + 30px);
+    min-width: max(42px, caption.preferred-width + (root.icon != "" ? 50px : 30px));
     border-radius: 16px;
     background: primary ? Theme.brand : danger ? #ff5c7c24 : touch.has-hover || active ? Theme.soft : Theme.field;
     border-width: 1px;
@@ -89,11 +114,59 @@ export component Button inherits Rectangle {
     accessible-role: button;
     accessible-label: label;
     accessible-action-default => { if enabled { clicked(); } }
-    caption := Label {
-        text: label;
+    HorizontalLayout {
+        alignment: center;
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 6px;
+        if root.icon != "": Icon { kind: root.icon; color: caption.color; width: 18px; height: 18px; }
+        caption := Label {
+            text: root.label;
+            color: primary ? white : danger ? Theme.danger : active ? Theme.primary : Theme.text;
+            font-weight: 600;
+            horizontal-alignment: center;
+        }
+    }
+    touch := TouchArea { clicked => { if root.enabled { root.clicked(); } } }
+    focus := FocusScope {
+        width: 0px;
+        key-pressed(e) => {
+            if root.enabled && (e.text == Key.Return || e.text == " ") { root.clicked(); return accept; }
+            reject
+        }
+    }
+}
+
+// Square icon-only button with an accessible label in `tip`.
+export component IconButton inherits Rectangle {
+    in property <string> icon;
+    in property <string> tip;
+    in property <bool> primary;
+    in property <bool> danger;
+    in property <bool> active;
+    in property <bool> enabled: true;
+    callback clicked;
+    width: 42px;
+    height: 42px;
+    border-radius: 15px;
+    background: primary ? Theme.brand : danger ? #ff5c7c24 : touch.has-hover || active ? Theme.soft : Theme.field;
+    border-width: 1px;
+    border-color: primary ? #ffffff45 : active ? Theme.primary.with-alpha(0.55) : Theme.hairline;
+    drop-shadow-blur: primary ? 18px : 0px;
+    drop-shadow-color: #7c5cff66;
+    drop-shadow-offset-y: primary ? 5px : 0px;
+    opacity: !enabled ? 0.45 : touch.pressed ? 0.74 : 1;
+    animate opacity, background, border-color, drop-shadow-blur { duration: 190ms; easing: ease-out; }
+    accessible-role: button;
+    accessible-label: tip;
+    accessible-action-default => { if enabled { clicked(); } }
+    icon-view := Icon {
+        kind: root.icon;
         color: primary ? white : danger ? Theme.danger : active ? Theme.primary : Theme.text;
-        font-weight: 600;
-        horizontal-alignment: center;
+        width: 21px;
+        height: 21px;
+        x: (parent.width - 21px) / 2;
+        y: (parent.height - 21px) / 2;
     }
     touch := TouchArea { clicked => { if root.enabled { root.clicked(); } } }
     focus := FocusScope {
@@ -121,9 +194,12 @@ export component Field inherits Rectangle {
     Rectangle {
         x: 14px;
         width: parent.width - 28px;
+        height: parent.height;
         clip: true;
         if input.text == "": Label { x: 0px; text: placeholder; color: Theme.muted; }
         input := TextInput {
+            width: parent.width;
+            height: parent.height;
             color: Theme.text;
             font-size: 14px;
             vertical-alignment: center;
@@ -135,7 +211,51 @@ export component Field inherits Rectangle {
     }
 }
 
-// Checkerboard tile used behind sticker previews to show transparency.
+// Round accent preset swatch used in the customization panel.
+export component AccentSwatch inherits Rectangle {
+    in property <brush> fill;
+    in property <bool> selected;
+    callback pick;
+    width: 36px;
+    height: 36px;
+    border-radius: 18px;
+    background: root.fill;
+    border-width: root.selected ? 3px : 1px;
+    border-color: root.selected ? Theme.text : Theme.hairline;
+    drop-shadow-blur: root.selected ? 18px : 0px;
+    drop-shadow-color: #00000066;
+    drop-shadow-offset-y: 4px;
+    animate border-width, border-color, drop-shadow-blur, opacity { duration: 200ms; }
+    opacity: touch.pressed ? 0.75 : 1;
+    touch := TouchArea { clicked => { root.pick(); } }
+}
+
+// Chat wallpaper preview tile used in the customization panel.
+export component WallpaperTile inherits Rectangle {
+    in property <brush> fill;
+    in property <string> caption;
+    in property <bool> selected;
+    callback pick;
+    height: 62px;
+    border-radius: 16px;
+    background: root.fill;
+    border-width: root.selected ? 2px : 1px;
+    border-color: root.selected ? Theme.text : Theme.hairline;
+    clip: true;
+    animate border-width, border-color, opacity { duration: 200ms; }
+    opacity: touch.pressed ? 0.8 : 1;
+    Label {
+        x: 10px;
+        y: parent.height - 22px;
+        text: root.caption;
+        color: white;
+        font-size: 11px;
+        font-weight: 700;
+    }
+    touch := TouchArea { clicked => { root.pick(); } }
+}
+
+// Tile used behind sticker previews to show transparency.
 export component Checker inherits Rectangle {
     clip: true;
     border-radius: 22px;

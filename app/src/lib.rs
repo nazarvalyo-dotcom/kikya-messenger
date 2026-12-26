@@ -1,6 +1,7 @@
 pub mod call;
 pub mod media;
 pub mod notes;
+pub mod updater;
 pub mod worker;
 
 slint::include_modules!();
@@ -12,6 +13,7 @@ fn send(tx: &std::sync::mpsc::Sender<worker::Cmd>, cmd: worker::Cmd) {
 pub fn run() -> Result<(), slint::PlatformError> {
     let ui = MainWindow::new()?;
     ui.set_mobile(cfg!(target_os = "android"));
+    worker::apply_saved_settings(&ui);
     let tx = worker::start(ui.as_weak());
 
     let t = tx.clone();
@@ -100,7 +102,21 @@ pub fn run() -> Result<(), slint::PlatformError> {
     });
     let t = tx.clone();
     ui.on_editor_save(move |emoji| send(&t, worker::Cmd::EditorSave(emoji.into())));
-    ui.on_editor_close(move || send(&tx, worker::Cmd::EditorClose));
+    let t = tx.clone();
+    ui.on_editor_close(move || send(&t, worker::Cmd::EditorClose));
+
+    let t = tx.clone();
+    ui.on_save_settings(move |accent, dark, wallpaper, chat_font, compact| {
+        send(&t, worker::Cmd::SaveSettings { accent, dark, wallpaper, chat_font, compact });
+    });
+    let t = tx.clone();
+    ui.on_search_people(move |query| send(&t, worker::Cmd::SearchPeople(query.into())));
+    let t = tx.clone();
+    ui.on_open_person(move |id| send(&t, worker::Cmd::OpenPerson(id.into())));
+    let t = tx.clone();
+    ui.on_check_update(move || send(&t, worker::Cmd::UpdateCheck));
+    let t = tx.clone();
+    ui.on_install_update(move || send(&t, worker::Cmd::UpdateInstall));
 
     ui.run()
 }

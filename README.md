@@ -6,6 +6,12 @@ A lightweight messenger written in Rust with a Slint UI.
 
 **Works now:** accounts with usernames, one-to-one text chats, live delivery, dark and light themes, real one-to-one voice/video calls, photos, circular video notes, a sticker editor, user-created sticker packs and a sticker store. New messages, photos and video notes are end-to-end encrypted on your device.
 
+**New in 0.6.0:**
+- **Works on the existing server right away.** On a Supabase project that has not run the latest `supabase/schema.sql` yet, the app starts in **Basic mode**: sign-in, contacts and text chats work normally, while photos, video notes, stickers, calls and end-to-end encryption stay hidden instead of showing "encryption key" errors. Once the schema is updated, Full mode turns on automatically.
+- **Redesigned interface** with vector icons (no more missing-glyph "⊠" buttons on phones), a people search (find any user by a part of their username), unread badges, day separators, an emoji picker, and Settings with accent colors, six chat wallpapers, chat text size, compact mode and dark/light themes.
+- **OTA updates:** the app checks GitHub Releases on launch and from Settings → Updates, downloads the build for Windows/Linux/Android and installs it (Android opens the system package installer).
+- **Fixed Android layout:** edge-to-edge safe areas (status bar, notch, navigation bar), keyboard-aware composer and a proper single-panel mobile flow.
+
 **Platforms:** Windows and Linux use the full two-panel layout; Android uses a single-panel mobile layout.
 
 ## Security and end-to-end encryption
@@ -13,7 +19,7 @@ A lightweight messenger written in Rust with a Slint UI.
 - **Photos, video notes and their thumbnails are encrypted on the device** with a fresh random 256-bit key (XSalsa20-Poly1305, `crypto_secretbox`) before upload. Only ciphertext is stored in the `kikya-media` bucket; the media key is sent only inside the encrypted message envelope. Playback decrypts in memory.
 - **Sticker messages** travel inside the encrypted envelope too. The sticker image files themselves stay public by design (they are the public store), so anyone with a sticker URL can view that sticker.
 - **Storage writes are locked to the owner's folder** by RLS: uploads/updates/deletes require `<kind>/<your-user-id>/...`.
-- **Sending is refused instead of falling back to plaintext** when the contact has not published a key yet (they must sign in once with v0.5.0+ so their app publishes one). Keys are refreshed automatically when a contact reinstalls.
+- **Encryption turns on when the server supports it.** On an updated database, messages to a contact who has published a key are sealed end-to-end; if the server schema is old or the contact has no key yet, the app falls back to a normal text message instead of blocking the chat (the header shows "Simple chat" instead of "End-to-end encrypted"). Keys are refreshed automatically when a contact reinstalls. Key backup is best-effort: a missing `key_backups` table never blocks sign-in.
 - **Legacy messages** sent before v0.5.0 stay plaintext in the database (they are shown as before; not retroactively encrypted), and older app versions cannot read new encrypted messages.
 - **What E2EE does not protect:** metadata (who writes to whom, timestamps, message sizes), call signaling rows (`call_signals` SDP/ICE payloads are stored in plaintext) and call media (WebRTC DTLS-SRTP only), and public sticker packs/store images. The device identity key (`identity.key` in the app data folder) and the session refresh token are stored unencrypted — anyone with access to your OS account can read them.
 - **Key backup / new device:** signing in (or signing up) with your password stores an encrypted backup of your identity key in the owner-only `key_backups` table. The backup is encrypted with a key derived from your password using Argon2id + XSalsa20-Poly1305. On a fresh install or new device, signing in with the same email and password restores the same identity key, so your old encrypted messages decrypt again. Honest limits: the Supabase server processes your password during login, so a malicious server could capture it; a weak password can be brute-forced offline if the backup blob leaks; changing the password makes the old backup unreadable, and the next sign-in replaces it with a backup of the current key (messages encrypted to the previous key stay unreadable). Simply resuming a saved session does not restore a backup — sign in with the password instead.
@@ -53,10 +59,16 @@ A lightweight messenger written in Rust with a Slint UI.
 - No local message/media cache: images are downloaded on demand each session.
 
 ## Setup
-Official builds already include the public Kikya Supabase project (URL + publishable key, which is meant to ship in clients and is protected by row-level security), so a fresh install opens directly on the sign-in screen. To use your own Supabase project instead, create one, run `supabase/schema.sql` in its SQL Editor, and put `{"url":"https://<project>.supabase.co","key":"<publishable key>"}` into `KikyaMessenger/config.json` in the app data folder (or build with `KIKYA_SUPABASE_URL` / `KIKYA_SUPABASE_KEY` set). Never embed a `sb_secret_...` key.
+Official builds already include the public Kikya Supabase project (URL + publishable key, which is meant to ship in clients and is protected by row-level security), so a fresh install opens directly on the sign-in screen. To use your own Supabase project instead, create one, run `supabase/schema.sql` in its SQL Editor, and put `{"url":"https://<project>.supabase.co","key":"<publishable key>"}` into `KikyaMessenger/config.json` in the app data folder (or build with `KIKYA_SUPABASE_URL` / `KIKYA_SUPABASE_KEY` set). Never embed a `sb_secret_...` key. The Kikya project currently runs the older schema: everything works in **Basic mode**, and running `supabase/schema.sql` in the Supabase SQL Editor upgrades it in place to **Full mode** (E2EE, encrypted photos/video notes, stickers, calls) with no app reinstall.
 1. On the Kikya project, run `supabase/schema.sql` in the SQL Editor (re-run it after updating; it is safe to run again).
 2. Disable "Confirm email" in Authentication → Providers → Email.
 3. Sign in or create an account in the app.
+
+## OTA updates
+- The app checks `https://api.github.com/repos/nazarvalyo-dotcom/kikya-messenger/releases/latest` a few seconds after launch (silent) and from **Settings → Updates → Check**.
+- A newer release is shown with an **Install** button. The matching asset is downloaded: `kikya-messenger.exe` (Windows, replaced after exit and restarted), `kikya-messenger` (Linux, replaced and restarted), `KikyaMessenger.apk` (Android, saved through MediaStore and opened in the system package installer — allow "Install unknown apps" for Kikya once).
+- Releases must be published on GitHub with those asset names for OTA to find them.
+- **Android signing:** OTA only works when every APK is signed with the same key. Add repository secrets `ANDROID_KEYSTORE_BASE64` (base64 of a keystore) and `ANDROID_KEYSTORE_PASSWORD`; the Android workflow uses them when present. Without the secret it falls back to a throw-away debug key and warns — such an APK cannot update over a previous install. The first APK signed with a new stable key has to be installed manually once (Android rejects a different signature), and after that in-app OTA works.
 
 ## Build
 - Desktop: `cargo build --release -p kikya-messenger`
