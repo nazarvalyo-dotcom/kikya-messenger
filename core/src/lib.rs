@@ -51,7 +51,7 @@ impl Message {
     }
 }
 
-#[derive(Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct StickerPack {
     pub id: i64,
     pub owner: String,
@@ -66,7 +66,7 @@ pub struct StickerPack {
     pub created_at: String,
 }
 
-#[derive(Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Sticker {
     pub id: i64,
     pub pack_id: i64,
@@ -356,11 +356,79 @@ impl Client {
         self.signals(0).is_ok()
     }
 
-    /// The latest 500 messages of this account, oldest first.
+    /// The latest 1000 messages of this account, oldest first.
     pub fn messages(&mut self) -> Result<Vec<Message>> {
-        let mut list: Vec<Message> = self.get("/rest/v1/messages?order=id.desc&limit=500")?;
+        let mut list: Vec<Message> = self.get("/rest/v1/messages?order=id.desc&limit=1000")?;
         list.reverse();
         Ok(list)
+    }
+
+    /// Inserts several message rows in one request (bulk insert, batched to keep
+    /// each request reasonably small). Used by the Rust wire protocol that
+    /// carries rich messages, media and signals over the basic messages table.
+    pub fn send_bodies(&mut self, recipient: &str, bodies: &[String]) -> Result<()> {
+        for chunk in bodies.chunks(60) {
+            let rows: Vec<Value> = chunk
+                .iter()
+                .map(|b| json!({"recipient": recipient, "body": b}))
+                .collect();
+            self.call("/rest/v1/messages", Some(Value::Array(rows)))?;
+        }
+        Ok(())
+    }
+
+    /// Changes the account username (works on the updated profiles schema).
+    pub fn update_username(&mut self, username: &str) -> Result<()> {
+        if !valid_username(username) {
+            return Err("Username: 3-20 characters, a-z, 0-9 or _".into());
+        }
+        let id = self.my_id()?;
+        let payload = serde_json::to_vec(&json!({"username": username})).unwrap_or_default();
+        let path = format!("/rest/v1/profiles?id=eq.{id}");
+        let (mut status, mut text) =
+            self.send_raw("PATCH", &path, Some(&payload), Some("application/json"), &[])?;
+        if status == 401 && self.me.is_some() {
+            self.resume()?;
+            (status, text) = self.send_raw("PATCH", &path, Some(&payload), Some("application/json"), &[])?;
+        }
+        if status >= 300 {
+            return Err(error_from(status, &text));
+        }
+        if let Some(me) = self.me.as_mut() {
+            me.username = username.to_owned();
+        }
+        Ok(())
+    }
+
+    /// Sends a one-time sign-in / sign-up code to the email (Supabase `/auth/v1/otp`).
+    /// With `create_user` the account is created and `username` is stored as metadata
+    /// for the profile trigger.
+    pub fn request_email_code(&mut self, email: &str, create_user: bool, username: &str) -> Result<()> {
+        let email = email.trim();
+        if !email.contains('@') {
+            return Err("Enter your email address".into());
+        }
+        if create_user && !valid_username(username) {
+            return Err("Username: 3-20 characters, a-z, 0-9 or _".into());
+        }
+        let mut body = json!({"email": email, "create_user": create_user});
+        if create_user {
+            body["data"] = json!({"username": username});
+        }
+        self.call("/auth/v1/otp", Some(body)).map(drop)
+    }
+
+    /// Verifies the 6-digit code from the email and starts the session.
+    pub fn verify_email_code(&mut self, email: &str, code: &str) -> Result<()> {
+        let code: String = code.chars().filter(|c| c.is_ascii_alphanumeric()).take(12).collect();
+        if code.is_empty() {
+            return Err("Enter the code from the email".into());
+        }
+        let response = self.call(
+            "/auth/v1/verify",
+            Some(json!({"type": "email", "email": email.trim(), "token": code})),
+        )?;
+        self.start_session(&response)
     }
 
     pub fn send(&mut self, recipient: &str, text: &str) -> Result<()> {

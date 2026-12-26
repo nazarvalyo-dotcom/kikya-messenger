@@ -1,10 +1,10 @@
 import { ListView, ComboBox, Slider, ScrollView } from "std-widgets.slint";
-import { Theme, Glass, Label, Avatar, Button, IconButton, Field, Checker, AccentSwatch, WallpaperTile } from "widgets.slint";
+import { Theme, Glass, Label, Avatar, Button, IconButton, Field, MultilineField, Checker, AccentSwatch, WallpaperTile } from "widgets.slint";
 import { Icon } from "icons.slint";
 export { Theme }
 
 export struct Bubble { id: int, text: string, time: string, mine: bool, kind: string, image: image, has-image: bool, meta: string }
-export struct Contact { id: string, name: string, initial: string, preview: string, time: string, unread: int }
+export struct Contact { id: string, name: string, initial: string, preview: string, time: string, unread: int, avatar: int }
 export struct Person { id: string, name: string, initial: string }
 export struct PackItem { id: int, title: string, description: string, author: string, cover: image, has-cover: bool, installed: bool, mine: bool, published: bool }
 export struct StickerItem { id: int, pack: int, image: image, has-image: bool }
@@ -39,7 +39,7 @@ component SectionCard inherits Rectangle {
 }
 
 export component MainWindow inherits Window {
-    title: "Kikya Messenger";
+    title: @tr("Kikya Messenger");
     icon: @image-url("../assets/icon.png");
     preferred-width: 1080px;
     preferred-height: 740px;
@@ -51,10 +51,18 @@ export component MainWindow inherits Window {
     in property <bool> busy;
     in property <bool> mobile;
     in property <string> my-name;
+    in property <string> my-display;
+    in property <string> my-initial;
+    in property <int> my-avatar: 0;
     in property <string> peer-name;
+    in property <string> peer-username;
     in property <string> peer-initial;
+    in property <int> peer-avatar: 0;
+    in property <string> typing-name;
     in property <string> active;
     in property <string> error;
+    in-out property <string> notice: "";
+    in-out property <string> lang: "en";
     in property <[Contact]> contacts;
     in property <[Bubble]> messages;
     in property <[Person]> people;
@@ -126,9 +134,23 @@ export component MainWindow inherits Window {
     // Composer draft and people search.
     in-out property <string> draft: "";
     in-out property <string> people-query: "";
+    // Profile editor (Settings -> Profile).
+    in-out property <string> profile-name: "";
+    in-out property <string> profile-username: "";
+    in-out property <int> profile-avatar: 0;
+    // Email-code sign in / sign up.
+    in-out property <string> auth-email: "";
+    in-out property <string> auth-username: "";
+    in-out property <string> auth-password: "";
+    in-out property <string> auth-code: "";
 
     callback setup(string, string);
     callback auth(bool, string, string, string);
+    callback request-code(bool, string, string);
+    callback verify-code(string, string);
+    callback typing();
+    callback change-language(string);
+    callback save-profile(string, string, int);
     callback add-contact(string);
     callback open-chat(string);
     callback send(string) -> bool;
@@ -171,10 +193,13 @@ export component MainWindow inherits Window {
     property <bool> narrow: root.mobile || self.width < 760px;
     property <bool> list-shown: false;
     property <bool> register: false;
+    property <bool> code-sent: false;
+    property <bool> use-password: false;
     property <bool> devices-open: false;
     property <bool> settings-open: false;
     property <bool> emoji-open: false;
     property <bool> search-pending: false;
+    property <int> typing-phase: 0;
     property <bool> drift: false;
     property <bool> error-shown: false;
     property <int> record-ticks: 0;
@@ -189,10 +214,13 @@ export component MainWindow inherits Window {
 
     // Android draws edge-to-edge: keep content clear of the status bar, notch
     // and navigation bar, and lift the chat above the on-screen keyboard.
-    property <length> safe-top: max(0px, root.safe-area-insets.top);
-    property <length> safe-bottom: max(0px, root.safe-area-insets.bottom);
-    property <length> safe-left: max(0px, root.safe-area-insets.left);
-    property <length> safe-right: max(0px, root.safe-area-insets.right);
+    // The Android window uses decor-fits mode (see lib.rs), so the system
+    // already places us below the status bar and above the navigation bar.
+    // Only the on-screen keyboard lifts the chat.
+    property <length> safe-top: 0px;
+    property <length> safe-bottom: 0px;
+    property <length> safe-left: 0px;
+    property <length> safe-right: 0px;
     property <length> kb-height: root.mobile ? max(0px, root.virtual-keyboard-size.height) : 0px;
 
     // ---- Ambient liquid light (slowly drifting colored blobs behind the glass) ----
@@ -244,6 +272,16 @@ export component MainWindow inherits Window {
     changed editor-open => { if root.editor-open { root.editor-emoji = ""; } }
     changed people-query => { root.search-pending = true; }
     changed active => { root.draft = ""; root.emoji-open = false; }
+    changed settings-open => {
+        if root.settings-open {
+            root.profile-name = root.my-display;
+            root.profile-username = root.my-name;
+            root.profile-avatar = root.my-avatar;
+        }
+    }
+    changed register => { root.code-sent = false; }
+    Timer { interval: 320ms; running: root.typing-name != ""; triggered => { root.typing-phase = root.typing-phase == 2 ? 0 : root.typing-phase + 1; } }
+    Timer { interval: 4500ms; running: root.notice != ""; triggered => { root.notice = ""; } }
 
     // ---- Setup and sign in ----
     if root.my-name == "": Rectangle {
@@ -262,43 +300,94 @@ export component MainWindow inherits Window {
                         padding-bottom: root.narrow ? max(20px, root.safe-bottom + 14px) : 28px;
                         spacing: 12px;
                         HorizontalLayout { alignment: center; Logo { width: 88px; height: 88px; } }
-                        Label { text: "Kikya Messenger"; font-size: 26px; font-weight: 800; horizontal-alignment: center; }
-                        Label { text: "Fast, private chats with the people you choose"; color: Theme.muted; font-size: 12px; horizontal-alignment: center; wrap: word-wrap; }
+                        Label { text: @tr("Kikya Messenger"); font-size: 26px; font-weight: 800; horizontal-alignment: center; }
+                        Label { text: @tr("Fast, private chats with the people you choose"); color: Theme.muted; font-size: 12px; horizontal-alignment: center; wrap: word-wrap; }
                         if !root.configured: VerticalLayout {
                             spacing: 12px;
-                            Label { text: "Connect your Supabase project"; color: Theme.muted; horizontal-alignment: center; }
-                            url := Field { placeholder: "Project URL"; }
-                            key := Field { placeholder: "Publishable key"; }
-                            Button { label: "Connect"; icon: "check"; primary: true; clicked => { root.setup(url.text, key.text); } }
+                            Label { text: @tr("Connect your Supabase project"); color: Theme.muted; horizontal-alignment: center; }
+                            url := Field { placeholder: @tr("Project URL"); }
+                            key := Field { placeholder: @tr("Publishable key"); }
+                            Button { label: @tr("Connect"); icon: "check"; primary: true; clicked => { root.setup(url.text, key.text); } }
                         }
                         if root.configured: VerticalLayout {
                             spacing: 12px;
-                            function submit() {
-                                if !root.busy { root.auth(root.register, email.text, password.text, username.text); }
+                            function submit_password() {
+                                if !root.busy { root.auth(root.register, root.auth-email, root.auth-password, root.auth-username); }
+                            }
+                            function send_code() {
+                                if !root.busy {
+                                    root.code-sent = true;
+                                    root.request-code(root.register, root.auth-email, root.auth-username);
+                                }
                             }
                             Label {
-                                text: root.register ? "Create your account" : "Welcome back";
+                                text: root.register ? @tr("Create your account") : @tr("Welcome back");
                                 color: Theme.muted;
                                 horizontal-alignment: center;
                             }
-                            username := Field {
-                                placeholder: "Username (a-z, 0-9, _)";
-                                visible: root.register;
-                                height: root.register ? 44px : 0px;
-                                accepted => { parent.submit(); }
+                            if root.register && !root.code-sent && !root.use-password: Field {
+                                placeholder: @tr("Username (a-z, 0-9, _)");
+                                text <=> root.auth-username;
                             }
-                            email := Field { placeholder: "Email"; accepted => { parent.submit(); } }
-                            password := Field { placeholder: "Password"; secret: true; accepted => { parent.submit(); } }
-                            Button {
-                                label: root.busy ? "Please wait…" : root.register ? "Create account" : "Sign in";
-                                icon: root.register ? "plus" : "chat";
-                                primary: true;
-                                enabled: !root.busy;
-                                clicked => { parent.submit(); }
+                            if !root.code-sent: Field {
+                                placeholder: @tr("Email");
+                                text <=> root.auth-email;
+                            }
+                            if root.code-sent: VerticalLayout {
+                                spacing: 10px;
+                                Label {
+                                    text: @tr("We sent a sign-in code to ") + root.auth-email;
+                                    color: Theme.muted;
+                                    font-size: 12px;
+                                    wrap: word-wrap;
+                                    horizontal-alignment: center;
+                                }
+                                Field {
+                                    placeholder: @tr("Code from the email");
+                                    text <=> root.auth-code;
+                                    accepted => { root.verify-code(root.auth-email, root.auth-code); }
+                                }
+                                Button {
+                                    label: root.busy ? @tr("Please wait…") : @tr("Verify code");
+                                    icon: "check";
+                                    primary: true;
+                                    enabled: !root.busy;
+                                    clicked => { root.verify-code(root.auth-email, root.auth-code); }
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Button { label: @tr("Resend code"); horizontal-stretch: 1; enabled: !root.busy; clicked => { root.request-code(root.register, root.auth-email, root.auth-username); } }
+                                    Button { label: @tr("Change email"); horizontal-stretch: 1; clicked => { root.code-sent = false; root.auth-code = ""; } }
+                                }
+                            }
+                            if !root.code-sent: VerticalLayout {
+                                spacing: 12px;
+                                if root.use-password: VerticalLayout {
+                                    spacing: 12px;
+                                    Field { placeholder: @tr("Password"); secret: true; text <=> root.auth-password; accepted => { submit_password(); } }
+                                    Button {
+                                        label: root.busy ? @tr("Please wait…") : root.register ? @tr("Create account") : @tr("Sign in");
+                                        icon: root.register ? "plus" : "chat";
+                                        primary: true;
+                                        enabled: !root.busy;
+                                        clicked => { submit_password(); }
+                                    }
+                                }
+                                if !root.use-password: Button {
+                                    label: root.busy ? @tr("Please wait…") : @tr("Send code to email");
+                                    icon: "send";
+                                    primary: true;
+                                    enabled: !root.busy;
+                                    clicked => { send_code(); }
+                                }
+                                Button {
+                                    label: root.use-password ? @tr("Sign in with email code instead") : @tr("Use password instead");
+                                    clicked => { root.use-password = !root.use-password; }
+                                }
                             }
                             Button {
-                                label: root.register ? "I already have an account" : "Create an account";
-                                clicked => { root.register = !root.register; }
+                                label: root.register ? @tr("I already have an account") : @tr("Create an account");
+                                clicked => { root.register = !root.register; root.auth-code = ""; root.auth-password = ""; }
                             }
                         }
                         if root.error != "" && root.error-shown: Label {
@@ -310,7 +399,7 @@ export component MainWindow inherits Window {
                     }
                 }
             }
-            Label { text: "Kikya Messenger " + root.app-version; color: Theme.muted; font-size: 11px; horizontal-alignment: center; }
+            Label { text: @tr("Kikya Messenger ") + root.app-version; color: Theme.muted; font-size: 11px; horizontal-alignment: center; }
         }
     }
 
@@ -329,17 +418,17 @@ export component MainWindow inherits Window {
                 spacing: 10px;
                 HorizontalLayout {
                     spacing: 8px;
-                    Logo { width: 40px; height: 40px; }
+                    Logo { width: 42px; height: 42px; }
                     VerticalLayout {
                         horizontal-stretch: 1;
-                        Label { text: "Kikya"; font-size: 20px; font-weight: 800; }
+                        Label { text: root.my-display; font-size: 18px; font-weight: 800; overflow: elide; }
                         Label { text: "@" + root.my-name; color: Theme.primary; font-size: 12px; overflow: elide; }
                     }
-                    IconButton { icon: Theme.dark ? "sun" : "moon"; tip: Theme.dark ? "Light theme" : "Dark theme"; clicked => { Theme.dark = !Theme.dark; root.persist(); } }
-                    IconButton { icon: "tune"; tip: "Settings"; active: root.settings-open; clicked => { root.settings-open = true; } }
+                    IconButton { icon: Theme.dark ? "sun" : "moon"; tip: Theme.dark ? @tr("Light theme") : @tr("Dark theme"); clicked => { Theme.dark = !Theme.dark; root.persist(); } }
+                    IconButton { icon: "tune"; tip: @tr("Settings"); active: root.settings-open; clicked => { root.settings-open = true; } }
                 }
                 Field {
-                    placeholder: "Search people or @username";
+                    placeholder: @tr("Search people or @username");
                     text <=> root.people-query;
                     accepted => {
                         if root.people-query != "" && root.people.length == 0 {
@@ -359,7 +448,7 @@ export component MainWindow inherits Window {
                         HorizontalLayout {
                             padding: 10px;
                             spacing: 11px;
-                            Avatar { initial: c.initial; width: 42px; height: 42px; }
+                            Avatar { initial: c.initial; style: c.avatar; width: 42px; height: 42px; }
                             VerticalLayout {
                                 horizontal-stretch: 1;
                                 spacing: 2px;
@@ -392,8 +481,8 @@ export component MainWindow inherits Window {
                     alignment: center;
                     spacing: 8px;
                     Icon { kind: "people"; color: Theme.muted; width: 44px; height: 44px; }
-                    Label { text: "No chats yet"; font-weight: 700; horizontal-alignment: center; }
-                    Label { text: "Search for people by name above to start a chat"; color: Theme.muted; font-size: 12px; horizontal-alignment: center; wrap: word-wrap; }
+                    Label { text: @tr("No chats yet"); font-weight: 700; horizontal-alignment: center; }
+                    Label { text: @tr("Search for people by name above to start a chat"); color: Theme.muted; font-size: 12px; horizontal-alignment: center; wrap: word-wrap; }
                 }
                 if root.people-query != "": VerticalLayout {
                     vertical-stretch: 1;
@@ -401,8 +490,8 @@ export component MainWindow inherits Window {
                     HorizontalLayout {
                         spacing: 6px;
                         Icon { kind: "people"; color: Theme.muted; width: 14px; height: 14px; }
-                        Label { text: "People"; color: Theme.muted; font-size: 11px; font-weight: 700; horizontal-stretch: 1; }
-                        Label { text: root.people.length + " found"; color: Theme.muted; font-size: 11px; }
+                        Label { text: @tr("People"); color: Theme.muted; font-size: 11px; font-weight: 700; horizontal-stretch: 1; }
+                        Label { text: root.people.length + @tr(" found"); color: Theme.muted; font-size: 11px; }
                     }
                     ListView {
                         vertical-stretch: 1;
@@ -419,7 +508,7 @@ export component MainWindow inherits Window {
                                     horizontal-stretch: 1;
                                     spacing: 1px;
                                     Label { text: p.name; font-weight: 700; overflow: elide; }
-                                    Label { text: "Tap to start chatting"; color: Theme.primary; font-size: 11px; }
+                                    Label { text: @tr("Tap to start chatting"); color: Theme.primary; font-size: 11px; }
                                 }
                                 Icon { kind: "send"; color: Theme.primary; width: 16px; height: 16px; }
                             }
@@ -430,16 +519,14 @@ export component MainWindow inherits Window {
                         vertical-stretch: 1;
                         alignment: center;
                         spacing: 6px;
-                        Label { text: "No people found"; color: Theme.muted; horizontal-alignment: center; }
-                        Label { text: "Press Enter to add @" + root.people-query + " directly"; color: Theme.muted; font-size: 11px; horizontal-alignment: center; wrap: word-wrap; }
+                        Label { text: @tr("No people found"); color: Theme.muted; horizontal-alignment: center; }
+                        Label { text: @tr("Press Enter to add @") + root.people-query + @tr(" directly"); color: Theme.muted; font-size: 11px; horizontal-alignment: center; wrap: word-wrap; }
                     }
                 }
-                if root.stickers-ok: Button { icon: "store"; label: "Sticker store"; clicked => { root.store-open = true; root.store-refresh(); } }
+                if root.stickers-ok: Button { icon: "store"; label: @tr("Sticker store"); clicked => { root.store-open = true; root.store-refresh(); } }
                 HorizontalLayout {
                     spacing: 6px;
-                    Label { text: "v" + root.app-version; color: Theme.muted; font-size: 11px; horizontal-stretch: 1; }
-                    Rectangle { width: 8px; height: 8px; border-radius: 4px; background: root.basic-mode ? Theme.warning : Theme.primary; y: 3px; }
-                    Label { text: root.basic-mode ? "Basic mode" : "Full mode"; color: Theme.muted; font-size: 11px; }
+                    Label { text: @tr("Kikya Messenger · v") + root.app-version; color: Theme.muted; font-size: 11px; horizontal-stretch: 1; }
                 }
             }
         }
@@ -451,28 +538,14 @@ export component MainWindow inherits Window {
                 spacing: 14px;
                 padding: 20px;
                 HorizontalLayout { alignment: center; Logo { width: 104px; height: 104px; } }
-                Label { text: "Welcome, @" + root.my-name; font-size: 22px; font-weight: 800; horizontal-alignment: center; }
-                Label { text: "Pick a chat on the left, or find someone new by name."; color: Theme.muted; horizontal-alignment: center; wrap: word-wrap; }
+                Label { text: @tr("Welcome, @") + root.my-name; font-size: 22px; font-weight: 800; horizontal-alignment: center; }
+                Label { text: @tr("Pick a chat on the left, or find someone new by name."); color: Theme.muted; horizontal-alignment: center; wrap: word-wrap; }
                 HorizontalLayout {
                     alignment: center;
                     spacing: 8px;
-                    Button { icon: "people"; label: "Find people"; primary: true; clicked => { root.list-shown = true; } }
-                    if root.stickers-ok: Button { icon: "store"; label: "Sticker store"; clicked => { root.store-open = true; root.store-refresh(); } }
-                    Button { icon: "tune"; label: "Customize"; clicked => { root.settings-open = true; } }
-                }
-                if root.basic-mode: Rectangle {
-                    background: Theme.field;
-                    border-radius: 16px;
-                    border-width: 1px;
-                    border-color: Theme.hairline;
-                    HorizontalLayout {
-                        padding: 12px;
-                        padding-left: 16px;
-                        padding-right: 16px;
-                        spacing: 8px;
-                        Icon { kind: "chat"; color: Theme.warning; width: 16px; height: 16px; y: 2px; }
-                        Label { text: "Basic mode is on: text chats work. Calls, stickers, photos and encryption unlock automatically after the server database is updated."; color: Theme.muted; font-size: 11.5px; wrap: word-wrap; horizontal-stretch: 1; }
-                    }
+                    Button { icon: "people"; label: @tr("Find people"); primary: true; clicked => { root.list-shown = true; } }
+                    if root.stickers-ok: Button { icon: "store"; label: @tr("Sticker store"); clicked => { root.store-open = true; root.store-refresh(); } }
+                    Button { icon: "tune"; label: @tr("Customize"); clicked => { root.settings-open = true; } }
                 }
             }
         }
@@ -485,20 +558,20 @@ export component MainWindow inherits Window {
                 HorizontalLayout {
                     padding: root.narrow ? 8px : 11px;
                     spacing: 8px;
-                    if root.narrow: IconButton { icon: "back"; tip: "Chats"; clicked => { root.list-shown = true; root.emoji-open = false; } }
-                    Avatar { initial: root.peer-initial; width: 42px; height: 42px; }
+                    if root.narrow: IconButton { icon: "back"; tip: @tr("Chats"); clicked => { root.list-shown = true; root.emoji-open = false; } }
+                    Avatar { initial: root.peer-initial; style: root.peer-avatar; width: 42px; height: 42px; }
                     VerticalLayout {
                         horizontal-stretch: 1;
                         spacing: 1px;
-                        Label { text: "@" + root.peer-name; font-size: 16px; font-weight: 700; overflow: elide; }
+                        Label { text: root.peer-name; font-size: 16px; font-weight: 700; overflow: elide; }
                         HorizontalLayout {
                             spacing: 5px;
-                            Icon { kind: root.encrypted ? "lock" : "chat"; color: root.encrypted ? Theme.primary : Theme.muted; width: 12px; height: 12px; }
-                            Label { text: root.encrypted ? "End-to-end encrypted" : "Simple chat"; color: Theme.muted; font-size: 11px; overflow: elide; }
+                            if root.encrypted: Icon { kind: "lock"; color: Theme.primary; width: 12px; height: 12px; }
+                            Label { text: root.encrypted ? @tr("Encrypted") : "@" + root.peer-username; color: root.encrypted ? Theme.primary : Theme.muted; font-size: 11px; overflow: elide; }
                         }
                     }
-                    if root.calls-ok: IconButton { icon: "phone"; tip: "Voice call"; clicked => { root.call-start(false); } }
-                    if root.calls-ok: IconButton { icon: "video"; tip: "Video call"; clicked => { root.call-start(true); } }
+                    if root.calls-ok: IconButton { icon: "phone"; tip: @tr("Voice call"); clicked => { root.call-start(false); } }
+                    if root.calls-ok: IconButton { icon: "video"; tip: @tr("Video call"); clicked => { root.call-start(true); } }
                 }
             }
 
@@ -567,13 +640,13 @@ export component MainWindow inherits Window {
                                 height: 150px;
                                 border-radius: 17px;
                                 background: #ffffff14;
-                                Label { text: "Loading photo…"; color: Theme.muted; horizontal-alignment: center; vertical-alignment: center; }
+                                Label { text: @tr("Loading photo…"); color: Theme.muted; horizontal-alignment: center; vertical-alignment: center; }
                             }
                             HorizontalLayout {
                                 spacing: 6px;
                                 padding-left: 8px;
                                 padding-right: 10px;
-                                Label { text: m.mine ? "You" : "@" + root.peer-name; color: m.mine ? #ffffffd9 : Theme.muted; font-size: 10px; horizontal-stretch: 1; }
+                                Label { text: m.mine ? @tr("You") : root.peer-name; color: m.mine ? #ffffffd9 : Theme.muted; font-size: 10px; horizontal-stretch: 1; }
                                 Label { text: m.time; color: m.mine ? #ffffffb0 : Theme.muted; font-size: 10px; }
                             }
                         }
@@ -594,7 +667,7 @@ export component MainWindow inherits Window {
                             drop-shadow-offset-y: 8px;
                             animate border-color { duration: 220ms; }
                             if m.has-image: Image { source: m.image; width: 100%; height: 100%; image-fit: cover; }
-                            if !m.has-image: Label { text: "Video note"; color: Theme.muted; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; }
+                            if !m.has-image: Label { text: @tr("Video note"); color: Theme.muted; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; }
                             Rectangle {
                                 x: (parent.width - self.width) / 2;
                                 y: (parent.height - self.height) / 2;
@@ -643,6 +716,35 @@ export component MainWindow inherits Window {
                 }
             }
 
+            // Typing indicator: "Name is typing" with three bouncing dots.
+            Rectangle {
+                height: root.typing-name != "" ? 26px : 0px;
+                opacity: root.typing-name != "" ? 1 : 0;
+                clip: true;
+                background: transparent;
+                animate height, opacity { duration: 180ms; }
+                HorizontalLayout {
+                    padding-left: root.narrow ? 10px : 14px;
+                    padding-right: 10px;
+                    spacing: 6px;
+                    Label { text: @tr("{} is typing", root.typing-name); color: Theme.muted; font-size: 12px; }
+                    HorizontalLayout {
+                        width: 22px;
+                        height: 26px;
+                        spacing: 3px;
+                        for d in 3: Rectangle {
+                            width: 5px;
+                            height: 5px;
+                            border-radius: 3px;
+                            background: Theme.primary;
+                            y: root.typing-phase == d ? 6px : 11px;
+                            opacity: root.typing-phase == d ? 1 : 0.35;
+                            animate y, opacity { duration: 220ms; easing: ease-out; }
+                        }
+                    }
+                }
+            }
+
             // Emoji picker (slides open above the composer).
             Glass {
                 height: root.emoji-open ? 156px : 0px;
@@ -656,8 +758,8 @@ export component MainWindow inherits Window {
                     HorizontalLayout {
                         spacing: 6px;
                         Icon { kind: "face"; color: Theme.primary; width: 15px; height: 15px; }
-                        Label { text: "Emoji"; font-weight: 700; horizontal-stretch: 1; }
-                        Label { text: "Tap to add"; color: Theme.muted; font-size: 11px; }
+                        Label { text: @tr("Emoji"); font-weight: 700; horizontal-stretch: 1; }
+                        Label { text: @tr("Tap to add"); color: Theme.muted; font-size: 11px; }
                     }
                     VerticalLayout {
                         spacing: 2px;
@@ -690,11 +792,11 @@ export component MainWindow inherits Window {
                     HorizontalLayout {
                         spacing: 8px;
                         Icon { kind: "sticker"; color: Theme.primary; width: 15px; height: 15px; }
-                        Label { text: "Stickers"; font-weight: 700; horizontal-stretch: 1; }
-                        Button { icon: "store"; label: "Store & packs"; clicked => { root.store-open = true; root.store-refresh(); } }
+                        Label { text: @tr("Stickers"); font-weight: 700; horizontal-stretch: 1; }
+                        Button { icon: "store"; label: @tr("Store & packs"); clicked => { root.store-open = true; root.store-refresh(); } }
                     }
                     if root.send-stickers.length == 0: Label {
-                        text: "No stickers yet. Open the store, install a pack or create your own in My packs.";
+                        text: @tr("No stickers yet. Open the store, install a pack or create your own in My packs.");
                         color: Theme.muted;
                         font-size: 12px;
                         wrap: word-wrap;
@@ -727,23 +829,24 @@ export component MainWindow inherits Window {
             }
 
             Glass {
-                height: Theme.compact ? 58px : 66px;
+                height: msg-input.height + 16px;
+                animate height { duration: 130ms; }
                 HorizontalLayout {
                     padding: 8px;
                     spacing: 6px;
-                    IconButton { icon: "face"; tip: "Emoji"; active: root.emoji-open; clicked => { root.emoji-open = !root.emoji-open; if root.emoji-open { root.stickers-open = false; } } }
-                    if root.stickers-ok: IconButton { icon: "sticker"; tip: "Stickers"; active: root.stickers-open; clicked => { root.stickers-open = !root.stickers-open; root.sticker-panel(root.stickers-open); if root.stickers-open { root.emoji-open = false; } } }
-                    if root.media-ok: IconButton { icon: "image"; tip: "Send photo"; clicked => { root.pick-photo(); } }
-                    if root.media-ok: IconButton { icon: "record"; tip: "Video note"; clicked => { root.record-start(); } }
-                    Field {
+                    IconButton { icon: "face"; tip: @tr("Emoji"); active: root.emoji-open; clicked => { root.emoji-open = !root.emoji-open; if root.emoji-open { root.stickers-open = false; } } }
+                    if root.stickers-ok: IconButton { icon: "sticker"; tip: @tr("Stickers"); active: root.stickers-open; clicked => { root.stickers-open = !root.stickers-open; root.sticker-panel(root.stickers-open); if root.stickers-open { root.emoji-open = false; } } }
+                    if root.media-ok: IconButton { icon: "image"; tip: @tr("Send photo"); clicked => { root.pick-photo(); } }
+                    if root.media-ok: IconButton { icon: "record"; tip: @tr("Video note"); clicked => { root.record-start(); } }
+                    msg-input := MultilineField {
                         horizontal-stretch: 1;
-                        placeholder: "Message…";
+                        placeholder: @tr("Message…");
                         text <=> root.draft;
-                        accepted => { if root.send(root.draft) { root.draft = ""; } }
+                        edited => { if root.draft != "" { root.typing(); } }
                     }
                     IconButton {
                         icon: "send";
-                        tip: "Send";
+                        tip: @tr("Send");
                         primary: true;
                         enabled: root.draft != "";
                         clicked => { if root.send(root.draft) { root.draft = ""; } }
@@ -751,6 +854,36 @@ export component MainWindow inherits Window {
                 }
             }
         }
+    }
+
+    // ---- In-app notification banner for new messages ----
+    if root.notice != "": Rectangle {
+        x: (root.width - self.width) / 2;
+        y: root.narrow ? max(12px, root.safe-top + 10px) : 18px;
+        width: min(520px, root.width - 24px);
+        height: notice-label.preferred-height + 22px;
+        border-radius: 18px;
+        background: Theme.glass-strong;
+        border-width: 1px;
+        border-color: Theme.primary.with-alpha(0.55);
+        drop-shadow-blur: 30px;
+        drop-shadow-color: #00000080;
+        drop-shadow-offset-y: 10px;
+        z: 98;
+        HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 14px;
+            spacing: 8px;
+            Icon { kind: "chat"; color: Theme.primary; width: 17px; height: 17px; }
+            notice-label := Label {
+                horizontal-stretch: 1;
+                text: root.notice;
+                color: Theme.text;
+                font-size: 13px;
+                wrap: word-wrap;
+            }
+        }
+        TouchArea { clicked => { root.notice = ""; } }
     }
 
     // ---- Error toast ----
@@ -804,21 +937,84 @@ export component MainWindow inherits Window {
                 HorizontalLayout {
                     spacing: 8px;
                     Icon { kind: "tune"; color: Theme.primary; width: 20px; height: 20px; }
-                    Label { text: "Settings"; font-size: 22px; font-weight: 800; horizontal-stretch: 1; }
-                    IconButton { icon: "close"; tip: "Close"; clicked => { root.settings-open = false; } }
+                    Label { text: @tr("Settings"); font-size: 22px; font-weight: 800; horizontal-stretch: 1; }
+                    IconButton { icon: "close"; tip: @tr("Close"); clicked => { root.settings-open = false; } }
                 }
                 ScrollView {
                     vertical-stretch: 1;
                     VerticalLayout {
                         spacing: 12px;
                         SectionCard {
-                            Label { text: "Theme"; font-weight: 700; }
+                            Label { text: @tr("Profile"); font-weight: 700; }
+                            HorizontalLayout {
+                                spacing: 12px;
+                                Avatar { initial: root.my-initial; style: root.profile-avatar; width: 56px; height: 56px; }
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    spacing: 4px;
+                                    Label { text: @tr("Avatar color"); color: Theme.muted; font-size: 12px; }
+                                    VerticalLayout {
+                                        spacing: 6px;
+                                        for r in 2: HorizontalLayout {
+                                            spacing: 8px;
+                                            for c in 4: AccentSwatch {
+                                                width: 26px;
+                                                height: 26px;
+                                                border-radius: 13px;
+                                                fill: (r * 4 + c) == 0 ? Theme.brand
+                                                    : (r * 4 + c) == 1 ? @linear-gradient(135deg, #f59e0b 0%, #ef4444 52%, #dc2626 100%)
+                                                    : (r * 4 + c) == 2 ? @linear-gradient(135deg, #06b6d4 0%, #3b82f6 52%, #2563eb 100%)
+                                                    : (r * 4 + c) == 3 ? @linear-gradient(135deg, #10b981 0%, #84cc16 52%, #22c55e 100%)
+                                                    : (r * 4 + c) == 4 ? @linear-gradient(135deg, #ec4899 0%, #8b5cf6 52%, #7c3aed 100%)
+                                                    : (r * 4 + c) == 5 ? @linear-gradient(135deg, #f472b6 0%, #f43f5e 52%, #e11d48 100%)
+                                                    : (r * 4 + c) == 6 ? @linear-gradient(135deg, #0ea5e9 0%, #6366f1 52%, #4338ca 100%)
+                                                    : @linear-gradient(135deg, #64748b 0%, #334155 52%, #1e293b 100%);
+                                                selected: root.profile-avatar == r * 4 + c;
+                                                pick => { root.profile-avatar = r * 4 + c; }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            Field { placeholder: @tr("Display name"); text <=> root.profile-name; }
+                            Field { placeholder: @tr("Username (a-z, 0-9, _)"); text <=> root.profile-username; }
                             HorizontalLayout {
                                 spacing: 8px;
-                                Button { icon: "moon"; label: "Dark"; active: Theme.dark; horizontal-stretch: 1; clicked => { Theme.dark = true; root.persist(); } }
-                                Button { icon: "sun"; label: "Light"; active: !Theme.dark; horizontal-stretch: 1; clicked => { Theme.dark = false; root.persist(); } }
+                                Label { text: @tr("Shown to your contacts"); color: Theme.muted; font-size: 11px; horizontal-stretch: 1; wrap: word-wrap; }
+                                Button {
+                                    icon: "check";
+                                    label: @tr("Save profile");
+                                    primary: true;
+                                    clicked => { root.save-profile(root.profile-username, root.profile-name, root.profile-avatar); root.notice = @tr("Profile updated"); }
+                                }
                             }
-                            Label { text: "Accent color"; color: Theme.muted; font-size: 12px; }
+                        }
+                        SectionCard {
+                            Label { text: @tr("Language"); font-weight: 700; }
+                            VerticalLayout {
+                                spacing: 6px;
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    Button { label: "English"; horizontal-stretch: 1; active: root.lang == "en"; clicked => { root.lang = "en"; root.change-language("en"); } }
+                                    Button { label: "Українська"; horizontal-stretch: 1; active: root.lang == "uk"; clicked => { root.lang = "uk"; root.change-language("uk"); } }
+                                    Button { label: "Русский"; horizontal-stretch: 1; active: root.lang == "ru"; clicked => { root.lang = "ru"; root.change-language("ru"); } }
+                                }
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    Button { label: "Polski"; horizontal-stretch: 1; active: root.lang == "pl"; clicked => { root.lang = "pl"; root.change-language("pl"); } }
+                                    Button { label: "Español"; horizontal-stretch: 1; active: root.lang == "es"; clicked => { root.lang = "es"; root.change-language("es"); } }
+                                    Button { label: "Deutsch"; horizontal-stretch: 1; active: root.lang == "de"; clicked => { root.lang = "de"; root.change-language("de"); } }
+                                }
+                            }
+                        }
+                        SectionCard {
+                            Label { text: @tr("Theme"); font-weight: 700; }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Button { icon: "moon"; label: @tr("Dark"); active: Theme.dark; horizontal-stretch: 1; clicked => { Theme.dark = true; root.persist(); } }
+                                Button { icon: "sun"; label: @tr("Light"); active: !Theme.dark; horizontal-stretch: 1; clicked => { Theme.dark = false; root.persist(); } }
+                            }
+                            Label { text: @tr("Accent color"); color: Theme.muted; font-size: 12px; }
                             VerticalLayout {
                                 spacing: 8px;
                                 for r in 2: HorizontalLayout {
@@ -840,7 +1036,7 @@ export component MainWindow inherits Window {
                             }
                         }
                         SectionCard {
-                            Label { text: "Chat wallpaper"; font-weight: 700; }
+                            Label { text: @tr("Chat wallpaper"); font-weight: 700; }
                             VerticalLayout {
                                 spacing: 8px;
                                 for r in 2: HorizontalLayout {
@@ -853,7 +1049,7 @@ export component MainWindow inherits Window {
                                             : (r * 3 + c) == 3 ? @linear-gradient(135deg, #052e16 0%, #047857 55%, #84cc16 100%)
                                             : (r * 3 + c) == 4 ? @linear-gradient(135deg, #020617 0%, #1e1b4b 55%, #4338ca 100%)
                                             : @linear-gradient(135deg, #18181b 0%, #3f3f46 55%, #a1a1aa 100%);
-                                        caption: (r * 3 + c) == 0 ? "Violet" : (r * 3 + c) == 1 ? "Sunset" : (r * 3 + c) == 2 ? "Ocean" : (r * 3 + c) == 3 ? "Forest" : (r * 3 + c) == 4 ? "Midnight" : "Graphite";
+                                        caption: (r * 3 + c) == 0 ? @tr("Violet") : (r * 3 + c) == 1 ? @tr("Sunset") : (r * 3 + c) == 2 ? @tr("Ocean") : (r * 3 + c) == 3 ? @tr("Forest") : (r * 3 + c) == 4 ? @tr("Midnight") : @tr("Graphite");
                                         selected: Theme.wallpaper == r * 3 + c;
                                         pick => { Theme.wallpaper = r * 3 + c; root.persist(); }
                                     }
@@ -861,11 +1057,11 @@ export component MainWindow inherits Window {
                             }
                         }
                         SectionCard {
-                            Label { text: "Chat comfort"; font-weight: 700; }
+                            Label { text: @tr("Chat comfort"); font-weight: 700; }
                             HorizontalLayout {
                                 spacing: 10px;
-                                Label { text: "Text size"; color: Theme.muted; font-size: 12px; horizontal-stretch: 1; vertical-alignment: center; }
-                                Label { text: Math.round(Theme.chat-font) + " px"; color: Theme.primary; font-size: 12px; font-weight: 700; }
+                                Label { text: @tr("Text size"); color: Theme.muted; font-size: 12px; horizontal-stretch: 1; vertical-alignment: center; }
+                                Label { text: Math.round(Theme.chat-font) + @tr(" px"); color: Theme.primary; font-size: 12px; font-weight: 700; }
                             }
                             Slider {
                                 minimum: 12;
@@ -875,25 +1071,25 @@ export component MainWindow inherits Window {
                             }
                             HorizontalLayout {
                                 spacing: 8px;
-                                Label { text: "Compact mode"; color: Theme.muted; font-size: 12px; horizontal-stretch: 1; vertical-alignment: center; }
-                                Button { label: Theme.compact ? "On" : "Off"; active: Theme.compact; clicked => { Theme.compact = !Theme.compact; root.persist(); } }
+                                Label { text: @tr("Compact mode"); color: Theme.muted; font-size: 12px; horizontal-stretch: 1; vertical-alignment: center; }
+                                Button { label: Theme.compact ? @tr("On") : @tr("Off"); active: Theme.compact; clicked => { Theme.compact = !Theme.compact; root.persist(); } }
                             }
                         }
                         SectionCard {
-                            Label { text: "Updates"; font-weight: 700; }
-                            Label { text: "Kikya Messenger " + root.app-version + " · " + (root.mobile ? "Android" : "Desktop"); color: Theme.muted; font-size: 12px; }
+                            Label { text: @tr("Updates"); font-weight: 700; }
+                            Label { text: @tr("Kikya Messenger ") + root.app-version + " · " + (root.mobile ? @tr("Android") : @tr("Desktop")); color: Theme.muted; font-size: 12px; }
                             Label { text: root.update-status; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
                             HorizontalLayout {
                                 spacing: 8px;
-                                Button { icon: "refresh"; label: "Check"; horizontal-stretch: 1; clicked => { root.update-status = "Checking for updates…"; root.check-update(); } }
-                                if root.update-available: Button { icon: "publish"; label: "Install " + root.update-version; primary: true; horizontal-stretch: 1; clicked => { root.update-status = "Preparing update…"; root.install-update(); } }
+                                Button { icon: "refresh"; label: @tr("Check"); horizontal-stretch: 1; clicked => { root.update-status = @tr("Checking for updates…"); root.check-update(); } }
+                                if root.update-available: Button { icon: "publish"; label: @tr("Install ") + root.update-version; primary: true; horizontal-stretch: 1; clicked => { root.update-status = @tr("Preparing update…"); root.install-update(); } }
                             }
                         }
                         SectionCard {
-                            Label { text: "Account"; font-weight: 700; }
-                            Label { text: "@" + root.my-name + (root.basic-mode ? " · Basic mode" : " · Full mode"); color: Theme.muted; font-size: 12px; }
-                            if root.basic-mode: Label { text: "Text chats work right now. Photos, video notes, stickers, calls and end-to-end encryption unlock automatically once the server database is updated with supabase/schema.sql."; color: Theme.muted; font-size: 11px; wrap: word-wrap; }
-                            Button { icon: "close"; label: "Sign out"; danger: true; clicked => { root.settings-open = false; root.sign-out(); } }
+                            Label { text: @tr("Account"); font-weight: 700; }
+                            Label { text: "@" + root.my-name; color: Theme.muted; font-size: 12px; }
+                            Label { text: @tr("Messages, photos, video notes, stickers and calls are protected and available on every server."); color: Theme.muted; font-size: 11px; wrap: word-wrap; }
+                            Button { icon: "close"; label: @tr("Sign out"); danger: true; clicked => { root.settings-open = false; root.sign-out(); } }
                         }
                     }
                 }
@@ -923,8 +1119,8 @@ export component MainWindow inherits Window {
                 HorizontalLayout {
                     spacing: 8px;
                     Icon { kind: "record"; color: Theme.primary; width: 20px; height: 20px; }
-                    Label { text: "Video note"; font-size: 21px; font-weight: 800; horizontal-stretch: 1; }
-                    IconButton { icon: "close"; tip: "Cancel"; clicked => { root.record-cancel(); } }
+                    Label { text: @tr("Video note"); font-size: 21px; font-weight: 800; horizontal-stretch: 1; }
+                    IconButton { icon: "close"; tip: @tr("Cancel"); clicked => { root.record-cancel(); } }
                 }
                 HorizontalLayout {
                     alignment: center;
@@ -939,19 +1135,19 @@ export component MainWindow inherits Window {
                         drop-shadow-blur: 30px;
                         drop-shadow-color: #7c5cff77;
                         if root.has-record-video: Image { source: root.record-video; width: 100%; height: 100%; image-fit: cover; }
-                        if !root.has-record-video: Label { text: "Camera is starting…"; color: Theme.muted; horizontal-alignment: center; vertical-alignment: center; }
+                        if !root.has-record-video: Label { text: @tr("Camera is starting…"); color: Theme.muted; horizontal-alignment: center; vertical-alignment: center; }
                     }
                 }
                 HorizontalLayout {
                     alignment: center;
                     spacing: 8px;
                     PulseDot { on: root.record-open && Math.mod(root.record-ticks, 2) == 0; y: 5px; }
-                    Label { text: "Recording " + (root.record-ticks / 4) + "s / 15s"; font-weight: 600; color: Theme.text; }
+                    Label { text: @tr("Recording ") + (root.record-ticks / 4) + @tr("s / 15s"); font-weight: 600; color: Theme.text; }
                 }
                 HorizontalLayout {
                     spacing: 10px;
-                    Button { label: "Cancel"; horizontal-stretch: 1; clicked => { root.record-cancel(); } }
-                    Button { icon: "send"; label: "Stop & send"; primary: true; horizontal-stretch: 1; clicked => { root.record-stop(); } }
+                    Button { label: @tr("Cancel"); horizontal-stretch: 1; clicked => { root.record-cancel(); } }
+                    Button { icon: "send"; label: @tr("Stop & send"); primary: true; horizontal-stretch: 1; clicked => { root.record-stop(); } }
                 }
             }
         }
@@ -982,7 +1178,7 @@ export component MainWindow inherits Window {
                 VerticalLayout {
                     horizontal-stretch: 1;
                     spacing: 8px;
-                    Label { text: "Playing video note"; font-weight: 700; font-size: 13px; }
+                    Label { text: @tr("Playing video note"); font-weight: 700; font-size: 13px; }
                     Rectangle {
                         height: 6px;
                         border-radius: 3px;
@@ -995,7 +1191,7 @@ export component MainWindow inherits Window {
                             animate width { duration: 140ms; }
                         }
                     }
-                    Button { icon: "stop"; label: "Stop"; clicked => { root.stop-note(); } }
+                    Button { icon: "stop"; label: @tr("Stop"); clicked => { root.stop-note(); } }
                 }
             }
         }
@@ -1018,7 +1214,7 @@ export component MainWindow inherits Window {
             height: root.height - 76px;
             image-fit: contain;
         }
-        IconButton { x: root.width - 58px; y: 12px; icon: "close"; tip: "Close"; clicked => { root.viewer-open = false; } }
+        IconButton { x: root.width - 58px; y: 12px; icon: "close"; tip: @tr("Close"); clicked => { root.viewer-open = false; } }
     }
 
     // ---- Devices & screen sharing ----
@@ -1038,9 +1234,9 @@ export component MainWindow inherits Window {
                 HorizontalLayout {
                     spacing: 8px;
                     Icon { kind: "tune"; color: Theme.primary; width: 19px; height: 19px; }
-                    Label { text: "Devices & screen sharing"; font-size: 18px; font-weight: 800; horizontal-stretch: 1; overflow: elide; }
-                    IconButton { icon: "refresh"; tip: "Refresh"; clicked => { root.refresh-devices(); } }
-                    IconButton { icon: "close"; tip: "Close"; clicked => { root.devices-open = false; } }
+                    Label { text: @tr("Devices & screen sharing"); font-size: 18px; font-weight: 800; horizontal-stretch: 1; overflow: elide; }
+                    IconButton { icon: "refresh"; tip: @tr("Refresh"); clicked => { root.refresh-devices(); } }
+                    IconButton { icon: "close"; tip: @tr("Close"); clicked => { root.devices-open = false; } }
                 }
                 if root.has-local-preview: Rectangle {
                     height: min(200px, root.height * 0.3);
@@ -1050,14 +1246,14 @@ export component MainWindow inherits Window {
                     Image { source: root.local-video; width: 100%; height: 100%; image-fit: contain; }
                 }
                 if root.call-note != "": Label { text: root.call-note; color: Theme.warning; font-size: 12px; wrap: word-wrap; }
-                Label { text: "Microphone"; color: Theme.muted; font-size: 12px; }
+                Label { text: @tr("Microphone"); color: Theme.muted; font-size: 12px; }
                 ComboBox { model: root.microphones; current-index <=> root.mic-index; selected => { root.select-mic(root.mic-index); } }
-                Label { text: "Speaker"; color: Theme.muted; font-size: 12px; }
+                Label { text: @tr("Speaker"); color: Theme.muted; font-size: 12px; }
                 ComboBox { model: root.speakers; current-index <=> root.speaker-index; selected => { root.select-speaker(root.speaker-index); } }
-                Label { text: "Camera, screen or window to share"; color: Theme.muted; font-size: 12px; }
+                Label { text: @tr("Camera, screen or window to share"); color: Theme.muted; font-size: 12px; }
                 ComboBox { model: root.video-sources; current-index <=> root.source-index; selected => { root.select-source(root.source-index); } }
                 Label {
-                    text: "Choose a source to preview it live; the selected microphone, speaker and video source are used in calls.";
+                    text: @tr("Choose a source to preview it live; the selected microphone, speaker and video source are used in calls.");
                     color: Theme.muted;
                     font-size: 11px;
                     wrap: word-wrap;
@@ -1080,12 +1276,12 @@ export component MainWindow inherits Window {
                 padding: 24px;
                 spacing: 14px;
                 HorizontalLayout { alignment: center; Icon { kind: "phone"; color: Theme.primary; width: 34px; height: 34px; } }
-                Label { text: "Incoming call"; font-size: 21px; font-weight: 800; horizontal-alignment: center; }
+                Label { text: @tr("Incoming call"); font-size: 21px; font-weight: 800; horizontal-alignment: center; }
                 Label { text: "@" + root.call-peer; color: Theme.primary; horizontal-alignment: center; }
                 HorizontalLayout {
                     spacing: 10px;
-                    Button { icon: "close"; label: "Decline"; danger: true; horizontal-stretch: 1; clicked => { root.call-decline(); } }
-                    Button { icon: "phone"; label: "Accept"; primary: true; horizontal-stretch: 1; clicked => { root.call-accept(); } }
+                    Button { icon: "close"; label: @tr("Decline"); danger: true; horizontal-stretch: 1; clicked => { root.call-decline(); } }
+                    Button { icon: "phone"; label: @tr("Accept"); primary: true; horizontal-stretch: 1; clicked => { root.call-accept(); } }
                 }
             }
         }
@@ -1100,8 +1296,8 @@ export component MainWindow inherits Window {
                 HorizontalLayout {
                     spacing: 8px;
                     Label { text: root.call-status + (root.call-peer != "" ? " · @" + root.call-peer : ""); font-size: 16px; font-weight: 700; horizontal-stretch: 1; overflow: elide; }
-                    IconButton { icon: "tune"; tip: "Devices"; clicked => { root.refresh-devices(); root.devices-open = true; } }
-                    Button { icon: "stop"; label: "End"; danger: true; clicked => { root.call-end(); } }
+                    IconButton { icon: "tune"; tip: @tr("Devices"); clicked => { root.refresh-devices(); root.devices-open = true; } }
+                    Button { icon: "stop"; label: @tr("End"); danger: true; clicked => { root.call-end(); } }
                 }
                 if root.call-note != "": Label { text: root.call-note; color: Theme.warning; font-size: 12px; wrap: word-wrap; }
                 Rectangle {
@@ -1112,7 +1308,7 @@ export component MainWindow inherits Window {
                     if root.has-remote-video: Image { source: root.remote-video; width: 100%; height: 100%; image-fit: contain; }
                     if !root.has-remote-video: VerticalLayout {
                         alignment: center;
-                        Label { text: root.call-status == "Connected" ? "Voice call" : "Connecting media…"; color: Theme.muted; horizontal-alignment: center; }
+                        Label { text: root.call-status == @tr("Connected") ? @tr("Voice call") : @tr("Connecting media…"); color: Theme.muted; horizontal-alignment: center; }
                     }
                     if root.has-local-preview: Rectangle {
                         x: parent.width - 156px;
@@ -1129,9 +1325,9 @@ export component MainWindow inherits Window {
                 }
                 HorizontalLayout {
                     spacing: 8px;
-                    Label { text: "Mic"; color: Theme.muted; font-size: 12px; }
+                    Label { text: @tr("Mic"); color: Theme.muted; font-size: 12px; }
                     ComboBox { horizontal-stretch: 1; model: root.microphones; current-index <=> root.mic-index; selected => { root.select-mic(root.mic-index); } }
-                    Label { text: "Share"; color: Theme.muted; font-size: 12px; }
+                    Label { text: @tr("Share"); color: Theme.muted; font-size: 12px; }
                     ComboBox { horizontal-stretch: 1; model: root.video-sources; current-index <=> root.source-index; selected => { root.select-source(root.source-index); } }
                 }
             }
@@ -1161,11 +1357,11 @@ export component MainWindow inherits Window {
             spacing: 10px;
             HorizontalLayout {
                 spacing: 6px;
-                Label { text: "Sticker store"; font-size: 20px; font-weight: 800; horizontal-stretch: 1; overflow: elide; }
-                Button { label: "Store"; active: root.store-tab == 0; clicked => { root.store-tab = 0; } }
-                Button { label: "My packs"; active: root.store-tab == 1; clicked => { root.store-tab = 1; } }
-                IconButton { icon: "refresh"; tip: "Refresh"; clicked => { root.store-refresh(); } }
-                IconButton { icon: "close"; tip: "Close"; clicked => { root.store-open = false; } }
+                Label { text: @tr("Sticker store"); font-size: 20px; font-weight: 800; horizontal-stretch: 1; overflow: elide; }
+                Button { label: @tr("Store"); active: root.store-tab == 0; clicked => { root.store-tab = 0; } }
+                Button { label: @tr("My packs"); active: root.store-tab == 1; clicked => { root.store-tab = 1; } }
+                IconButton { icon: "refresh"; tip: @tr("Refresh"); clicked => { root.store-refresh(); } }
+                IconButton { icon: "close"; tip: @tr("Close"); clicked => { root.store-open = false; } }
             }
             HorizontalLayout {
                 vertical-stretch: 1;
@@ -1191,7 +1387,7 @@ export component MainWindow inherits Window {
                                 VerticalLayout {
                                     horizontal-stretch: 1;
                                     Label { text: p.title; font-weight: 700; overflow: elide; }
-                                    Label { text: "@" + p.author + (p.installed ? " · installed" : ""); color: Theme.muted; font-size: 11px; overflow: elide; }
+                                    Label { text: "@" + p.author + (p.installed ? @tr(" · installed") : ""); color: Theme.muted; font-size: 11px; overflow: elide; }
                                 }
                             }
                             prow-store := TouchArea { clicked => { root.selected-pack-id = p.id; root.open-pack(p.id); } }
@@ -1215,25 +1411,25 @@ export component MainWindow inherits Window {
                                 VerticalLayout {
                                     horizontal-stretch: 1;
                                     Label { text: p.title; font-weight: 700; overflow: elide; }
-                                    Label { text: p.published ? "Published" : "Draft"; color: p.published ? Theme.primary : Theme.muted; font-size: 11px; overflow: elide; }
+                                    Label { text: p.published ? @tr("Published") : @tr("Draft"); color: p.published ? Theme.primary : Theme.muted; font-size: 11px; overflow: elide; }
                                 }
                             }
                             prow-mine := TouchArea { clicked => { root.selected-pack-id = p.id; root.open-pack(p.id); } }
                         }
                     }
                     if root.store-tab == 0 && root.store-packs.length == 0: Label {
-                        text: "The store is empty. Create the first pack in My packs!";
+                        text: @tr("The store is empty. Create the first pack in My packs!");
                         color: Theme.muted;
                         font-size: 12px;
                         wrap: word-wrap;
                     }
                     if root.store-tab == 1: VerticalLayout {
                         spacing: 6px;
-                        Field { placeholder: "Pack title"; text <=> root.new-pack-title; }
-                        Field { placeholder: "Description"; text <=> root.new-pack-desc; }
+                        Field { placeholder: @tr("Pack title"); text <=> root.new-pack-title; }
+                        Field { placeholder: @tr("Description"); text <=> root.new-pack-desc; }
                         Button {
                             icon: "plus";
-                            label: "Create pack";
+                            label: @tr("Create pack");
                             primary: true;
                             clicked => {
                                 root.create-pack(root.new-pack-title, root.new-pack-desc);
@@ -1254,14 +1450,14 @@ export component MainWindow inherits Window {
                         spacing: 10px;
                         if root.selected-pack-id == 0: VerticalLayout {
                             alignment: center;
-                            Label { text: "Pick a pack to see its stickers"; color: Theme.muted; horizontal-alignment: center; wrap: word-wrap; }
+                            Label { text: @tr("Pick a pack to see its stickers"); color: Theme.muted; horizontal-alignment: center; wrap: word-wrap; }
                         }
                         if root.selected-pack-id != 0: VerticalLayout {
                             spacing: 8px;
                             Label { text: root.selected-pack-title; font-size: 18px; font-weight: 800; wrap: word-wrap; }
-                            Label { text: "by @" + root.selected-pack-author + (root.selected-pack-mine && !root.selected-pack-published ? " · draft" : ""); color: Theme.muted; font-size: 12px; }
+                            Label { text: @tr("by @") + root.selected-pack-author + (root.selected-pack-mine && !root.selected-pack-published ? @tr(" · draft") : ""); color: Theme.muted; font-size: 12px; }
                             if root.selected-pack-desc != "": Label { text: root.selected-pack-desc; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
-                            if root.pack-stickers.length == 0: Label { text: "No stickers in this pack yet."; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
+                            if root.pack-stickers.length == 0: Label { text: @tr("No stickers in this pack yet."); color: Theme.muted; font-size: 12px; wrap: word-wrap; }
                             if root.pack-stickers.length > 0: Flickable {
                                 height: 100px;
                                 content-width: root.pack-stickers.length * 104px;
@@ -1282,27 +1478,27 @@ export component MainWindow inherits Window {
                             }
                             if root.selected-pack-mine: VerticalLayout {
                                 spacing: 8px;
-                                Button { icon: "plus"; label: "Add sticker from photo"; primary: true; clicked => { root.editor-begin(root.selected-pack-id); } }
+                                Button { icon: "plus"; label: @tr("Add sticker from photo"); primary: true; clicked => { root.editor-begin(root.selected-pack-id); } }
                                 Button {
                                     icon: "publish";
-                                    label: root.selected-pack-published ? "Unpublish pack" : "Publish to store";
+                                    label: root.selected-pack-published ? @tr("Unpublish pack") : @tr("Publish to store");
                                     active: root.selected-pack-published;
                                     clicked => { root.toggle-publish(root.selected-pack-id); }
                                 }
-                                Button { icon: "delete"; label: "Delete pack"; danger: true; clicked => { root.delete-pack(root.selected-pack-id); } }
+                                Button { icon: "delete"; label: @tr("Delete pack"); danger: true; clicked => { root.delete-pack(root.selected-pack-id); } }
                             }
                             if !root.selected-pack-mine && root.selected-pack-installed: VerticalLayout {
                                 spacing: 8px;
-                                Label { text: "Installed — available in the sticker strip in chats."; color: Theme.primary; font-size: 12px; wrap: word-wrap; }
-                                Button { icon: "delete"; label: "Remove pack"; danger: true; clicked => { root.uninstall-pack(root.selected-pack-id); } }
+                                Label { text: @tr("Installed — available in the sticker strip in chats."); color: Theme.primary; font-size: 12px; wrap: word-wrap; }
+                                Button { icon: "delete"; label: @tr("Remove pack"); danger: true; clicked => { root.uninstall-pack(root.selected-pack-id); } }
                             }
                             if !root.selected-pack-mine && !root.selected-pack-installed: VerticalLayout {
                                 spacing: 8px;
-                                Button { icon: "check"; label: "Install to my stickers"; primary: true; clicked => { root.install-pack(root.selected-pack-id); } }
+                                Button { icon: "check"; label: @tr("Install to my stickers"); primary: true; clicked => { root.install-pack(root.selected-pack-id); } }
                             }
                         }
                         Label {
-                            text: "Sticker images are public: anyone with an image link can view them.";
+                            text: @tr("Sticker images are public: anyone with an image link can view them.");
                             color: Theme.muted;
                             font-size: 10px;
                             wrap: word-wrap;
@@ -1338,8 +1534,8 @@ export component MainWindow inherits Window {
                 HorizontalLayout {
                     spacing: 8px;
                     Icon { kind: "palette"; color: Theme.primary; width: 20px; height: 20px; }
-                    Label { text: "Sticker editor"; font-size: 21px; font-weight: 800; horizontal-stretch: 1; }
-                    IconButton { icon: "close"; tip: "Close"; clicked => { root.editor-close(); } }
+                    Label { text: @tr("Sticker editor"); font-size: 21px; font-weight: 800; horizontal-stretch: 1; }
+                    IconButton { icon: "close"; tip: @tr("Close"); clicked => { root.editor-close(); } }
                 }
                 HorizontalLayout {
                     spacing: 14px;
@@ -1351,51 +1547,51 @@ export component MainWindow inherits Window {
                         if !root.editor-has-source: VerticalLayout {
                             alignment: center;
                             padding: 8px;
-                            Label { text: "Photo → sticker\nZoom, remove background,\nadd outline or a circle"; color: Theme.muted; font-size: 12px; horizontal-alignment: center; wrap: word-wrap; }
+                            Label { text: @tr("Photo → sticker\nZoom, remove background,\nadd outline or a circle"); color: Theme.muted; font-size: 12px; horizontal-alignment: center; wrap: word-wrap; }
                         }
                     }
                     VerticalLayout {
                         horizontal-stretch: 1;
                         spacing: 8px;
-                        Button { icon: "image"; label: root.editor-has-source ? "Another photo" : "Choose photo"; primary: !root.editor-has-source; clicked => { root.editor-pick(); } }
-                        Label { text: "Background removal"; color: Theme.muted; font-size: 11px; }
+                        Button { icon: "image"; label: root.editor-has-source ? @tr("Another photo") : @tr("Choose photo"); primary: !root.editor-has-source; clicked => { root.editor-pick(); } }
+                        Label { text: @tr("Background removal"); color: Theme.muted; font-size: 11px; }
                         Slider {
                             minimum: 0; maximum: 100; value <=> root.editor-bg;
                             changed(v) => { root.editor-preview(v, root.editor-zoom, root.editor-outline, root.editor-circle); }
                         }
-                        Label { text: "Zoom"; color: Theme.muted; font-size: 11px; }
+                        Label { text: @tr("Zoom"); color: Theme.muted; font-size: 11px; }
                         Slider {
                             minimum: 100; maximum: 300; value <=> root.editor-zoom;
                             changed(v) => { root.editor-preview(root.editor-bg, v, root.editor-outline, root.editor-circle); }
                         }
-                        Label { text: "White outline"; color: Theme.muted; font-size: 11px; }
+                        Label { text: @tr("White outline"); color: Theme.muted; font-size: 11px; }
                         Slider {
                             minimum: 0; maximum: 10; value <=> root.editor-outline;
                             changed(v) => { root.editor-preview(root.editor-bg, root.editor-zoom, v, root.editor-circle); }
                         }
                         Button {
-                            label: root.editor-circle ? "Circle mask: on" : "Circle mask: off";
+                            label: root.editor-circle ? @tr("Circle mask: on") : @tr("Circle mask: off");
                             active: root.editor-circle;
                             clicked => {
                                 root.editor-circle = !root.editor-circle;
                                 root.editor-preview(root.editor-bg, root.editor-zoom, root.editor-outline, root.editor-circle);
                             }
                         }
-                        Field { placeholder: "Emoji label (optional)"; text <=> root.editor-emoji; }
+                        Field { placeholder: @tr("Emoji label (optional)"); text <=> root.editor-emoji; }
                     }
                 }
                 Label {
-                    text: "Saved as a 512×512 transparent PNG. Tip: raise background removal when the photo has a plain wall.";
+                    text: @tr("Saved as a 512×512 transparent PNG. Tip: raise background removal when the photo has a plain wall.");
                     color: Theme.muted;
                     font-size: 11px;
                     wrap: word-wrap;
                 }
                 HorizontalLayout {
                     spacing: 10px;
-                    Button { label: "Cancel"; horizontal-stretch: 1; clicked => { root.editor-close(); } }
+                    Button { label: @tr("Cancel"); horizontal-stretch: 1; clicked => { root.editor-close(); } }
                     Button {
                         icon: "check";
-                        label: "Save to pack";
+                        label: @tr("Save to pack");
                         primary: true;
                         enabled: root.editor-has-source;
                         horizontal-stretch: 1;

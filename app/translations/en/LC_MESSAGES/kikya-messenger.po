@@ -1,0 +1,451 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: en\n"
+
+msgid "Kikya Messenger"
+msgstr "Kikya Messenger"
+
+msgid "Fast, private chats with the people you choose"
+msgstr "Fast, private chats with the people you choose"
+
+msgid "Connect your Supabase project"
+msgstr "Connect your Supabase project"
+
+msgid "Project URL"
+msgstr "Project URL"
+
+msgid "Publishable key"
+msgstr "Publishable key"
+
+msgid "Connect"
+msgstr "Connect"
+
+msgid "Create your account"
+msgstr "Create your account"
+
+msgid "Welcome back"
+msgstr "Welcome back"
+
+msgid "Username (a-z, 0-9, _)"
+msgstr "Username (a-z, 0-9, _)"
+
+msgid "Email"
+msgstr "Email"
+
+msgid "We sent a sign-in code to "
+msgstr "We sent a sign-in code to "
+
+msgid "Code from the email"
+msgstr "Code from the email"
+
+msgid "Please wait…"
+msgstr "Please wait…"
+
+msgid "Verify code"
+msgstr "Verify code"
+
+msgid "Resend code"
+msgstr "Resend code"
+
+msgid "Change email"
+msgstr "Change email"
+
+msgid "Password"
+msgstr "Password"
+
+msgid "Create account"
+msgstr "Create account"
+
+msgid "Sign in"
+msgstr "Sign in"
+
+msgid "Send code to email"
+msgstr "Send code to email"
+
+msgid "Sign in with email code instead"
+msgstr "Sign in with email code instead"
+
+msgid "Use password instead"
+msgstr "Use password instead"
+
+msgid "I already have an account"
+msgstr "I already have an account"
+
+msgid "Create an account"
+msgstr "Create an account"
+
+msgid "Kikya Messenger "
+msgstr "Kikya Messenger "
+
+msgid "Light theme"
+msgstr "Light theme"
+
+msgid "Dark theme"
+msgstr "Dark theme"
+
+msgid "Settings"
+msgstr "Settings"
+
+msgid "Search people or @username"
+msgstr "Search people or @username"
+
+msgid "No chats yet"
+msgstr "No chats yet"
+
+msgid "Search for people by name above to start a chat"
+msgstr "Search for people by name above to start a chat"
+
+msgid "People"
+msgstr "People"
+
+msgid " found"
+msgstr " found"
+
+msgid "Tap to start chatting"
+msgstr "Tap to start chatting"
+
+msgid "No people found"
+msgstr "No people found"
+
+msgid "Press Enter to add @"
+msgstr "Press Enter to add @"
+
+msgid " directly"
+msgstr " directly"
+
+msgid "Sticker store"
+msgstr "Sticker store"
+
+msgid "Kikya Messenger · v"
+msgstr "Kikya Messenger · v"
+
+msgid "Welcome, @"
+msgstr "Welcome, @"
+
+msgid "Pick a chat on the left, or find someone new by name."
+msgstr "Pick a chat on the left, or find someone new by name."
+
+msgid "Find people"
+msgstr "Find people"
+
+msgid "Customize"
+msgstr "Customize"
+
+msgid "Chats"
+msgstr "Chats"
+
+msgid "Encrypted"
+msgstr "Encrypted"
+
+msgid "Voice call"
+msgstr "Voice call"
+
+msgid "Video call"
+msgstr "Video call"
+
+msgid "Loading photo…"
+msgstr "Loading photo…"
+
+msgid "You"
+msgstr "You"
+
+msgid "Video note"
+msgstr "Video note"
+
+msgid "{} is typing"
+msgstr "{} is typing"
+
+msgid "Emoji"
+msgstr "Emoji"
+
+msgid "Tap to add"
+msgstr "Tap to add"
+
+msgid "Stickers"
+msgstr "Stickers"
+
+msgid "Store & packs"
+msgstr "Store & packs"
+
+msgid "No stickers yet. Open the store, install a pack or create your own in My packs."
+msgstr "No stickers yet. Open the store, install a pack or create your own in My packs."
+
+msgid "Send photo"
+msgstr "Send photo"
+
+msgid "Message…"
+msgstr "Message…"
+
+msgid "Send"
+msgstr "Send"
+
+msgid "Close"
+msgstr "Close"
+
+msgid "Profile"
+msgstr "Profile"
+
+msgid "Avatar color"
+msgstr "Avatar color"
+
+msgid "Display name"
+msgstr "Display name"
+
+msgid "Shown to your contacts"
+msgstr "Shown to your contacts"
+
+msgid "Save profile"
+msgstr "Save profile"
+
+msgid "Profile updated"
+msgstr "Profile updated"
+
+msgid "Language"
+msgstr "Language"
+
+msgid "Theme"
+msgstr "Theme"
+
+msgid "Dark"
+msgstr "Dark"
+
+msgid "Light"
+msgstr "Light"
+
+msgid "Accent color"
+msgstr "Accent color"
+
+msgid "Chat wallpaper"
+msgstr "Chat wallpaper"
+
+msgid "Violet"
+msgstr "Violet"
+
+msgid "Sunset"
+msgstr "Sunset"
+
+msgid "Ocean"
+msgstr "Ocean"
+
+msgid "Forest"
+msgstr "Forest"
+
+msgid "Midnight"
+msgstr "Midnight"
+
+msgid "Graphite"
+msgstr "Graphite"
+
+msgid "Chat comfort"
+msgstr "Chat comfort"
+
+msgid "Text size"
+msgstr "Text size"
+
+msgid " px"
+msgstr " px"
+
+msgid "Compact mode"
+msgstr "Compact mode"
+
+msgid "On"
+msgstr "On"
+
+msgid "Off"
+msgstr "Off"
+
+msgid "Updates"
+msgstr "Updates"
+
+msgid "Android"
+msgstr "Android"
+
+msgid "Desktop"
+msgstr "Desktop"
+
+msgid "Check"
+msgstr "Check"
+
+msgid "Checking for updates…"
+msgstr "Checking for updates…"
+
+msgid "Install "
+msgstr "Install "
+
+msgid "Preparing update…"
+msgstr "Preparing update…"
+
+msgid "Account"
+msgstr "Account"
+
+msgid "Messages, photos, video notes, stickers and calls are protected and available on every server."
+msgstr "Messages, photos, video notes, stickers and calls are protected and available on every server."
+
+msgid "Sign out"
+msgstr "Sign out"
+
+msgid "Cancel"
+msgstr "Cancel"
+
+msgid "Camera is starting…"
+msgstr "Camera is starting…"
+
+msgid "Recording "
+msgstr "Recording "
+
+msgid "s / 15s"
+msgstr "s / 15s"
+
+msgid "Stop & send"
+msgstr "Stop & send"
+
+msgid "Playing video note"
+msgstr "Playing video note"
+
+msgid "Stop"
+msgstr "Stop"
+
+msgid "Devices & screen sharing"
+msgstr "Devices & screen sharing"
+
+msgid "Refresh"
+msgstr "Refresh"
+
+msgid "Microphone"
+msgstr "Microphone"
+
+msgid "Speaker"
+msgstr "Speaker"
+
+msgid "Camera, screen or window to share"
+msgstr "Camera, screen or window to share"
+
+msgid "Choose a source to preview it live; the selected microphone, speaker and video source are used in calls."
+msgstr "Choose a source to preview it live; the selected microphone, speaker and video source are used in calls."
+
+msgid "Incoming call"
+msgstr "Incoming call"
+
+msgid "Decline"
+msgstr "Decline"
+
+msgid "Accept"
+msgstr "Accept"
+
+msgid "Devices"
+msgstr "Devices"
+
+msgid "End"
+msgstr "End"
+
+msgid "Connected"
+msgstr "Connected"
+
+msgid "Connecting media…"
+msgstr "Connecting media…"
+
+msgid "Mic"
+msgstr "Mic"
+
+msgid "Share"
+msgstr "Share"
+
+msgid "Store"
+msgstr "Store"
+
+msgid "My packs"
+msgstr "My packs"
+
+msgid " · installed"
+msgstr " · installed"
+
+msgid "Published"
+msgstr "Published"
+
+msgid "Draft"
+msgstr "Draft"
+
+msgid "The store is empty. Create the first pack in My packs!"
+msgstr "The store is empty. Create the first pack in My packs!"
+
+msgid "Pack title"
+msgstr "Pack title"
+
+msgid "Description"
+msgstr "Description"
+
+msgid "Create pack"
+msgstr "Create pack"
+
+msgid "Pick a pack to see its stickers"
+msgstr "Pick a pack to see its stickers"
+
+msgid "by @"
+msgstr "by @"
+
+msgid " · draft"
+msgstr " · draft"
+
+msgid "No stickers in this pack yet."
+msgstr "No stickers in this pack yet."
+
+msgid "Add sticker from photo"
+msgstr "Add sticker from photo"
+
+msgid "Unpublish pack"
+msgstr "Unpublish pack"
+
+msgid "Publish to store"
+msgstr "Publish to store"
+
+msgid "Delete pack"
+msgstr "Delete pack"
+
+msgid "Installed — available in the sticker strip in chats."
+msgstr "Installed — available in the sticker strip in chats."
+
+msgid "Remove pack"
+msgstr "Remove pack"
+
+msgid "Install to my stickers"
+msgstr "Install to my stickers"
+
+msgid "Sticker images are public: anyone with an image link can view them."
+msgstr "Sticker images are public: anyone with an image link can view them."
+
+msgid "Sticker editor"
+msgstr "Sticker editor"
+
+msgid "Photo → sticker\\nZoom, remove background,\\nadd outline or a circle"
+msgstr "Photo → sticker\\nZoom, remove background,\\nadd outline or a circle"
+
+msgid "Another photo"
+msgstr "Another photo"
+
+msgid "Choose photo"
+msgstr "Choose photo"
+
+msgid "Background removal"
+msgstr "Background removal"
+
+msgid "Zoom"
+msgstr "Zoom"
+
+msgid "White outline"
+msgstr "White outline"
+
+msgid "Circle mask: on"
+msgstr "Circle mask: on"
+
+msgid "Circle mask: off"
+msgstr "Circle mask: off"
+
+msgid "Emoji label (optional)"
+msgstr "Emoji label (optional)"
+
+msgid "Saved as a 512×512 transparent PNG. Tip: raise background removal when the photo has a plain wall."
+msgstr "Saved as a 512×512 transparent PNG. Tip: raise background removal when the photo has a plain wall."
+
+msgid "Save to pack"
+msgstr "Save to pack"

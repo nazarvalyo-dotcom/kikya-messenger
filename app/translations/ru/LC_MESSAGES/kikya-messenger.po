@@ -1,0 +1,451 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: ru\n"
+
+msgid "Kikya Messenger"
+msgstr "Kikya Messenger"
+
+msgid "Fast, private chats with the people you choose"
+msgstr "Быстрые приватные чаты с теми, кого ты выбираешь"
+
+msgid "Connect your Supabase project"
+msgstr "Подключите свой проект Supabase"
+
+msgid "Project URL"
+msgstr "URL проекта"
+
+msgid "Publishable key"
+msgstr "Публичный ключ"
+
+msgid "Connect"
+msgstr "Подключить"
+
+msgid "Create your account"
+msgstr "Создайте аккаунт"
+
+msgid "Welcome back"
+msgstr "С возвращением"
+
+msgid "Username (a-z, 0-9, _)"
+msgstr "Никнейм (a-z, 0-9, _)"
+
+msgid "Email"
+msgstr "Email"
+
+msgid "We sent a sign-in code to "
+msgstr "Мы отправили код для входа на "
+
+msgid "Code from the email"
+msgstr "Код из письма"
+
+msgid "Please wait…"
+msgstr "Подождите…"
+
+msgid "Verify code"
+msgstr "Подтвердить код"
+
+msgid "Resend code"
+msgstr "Отправить снова"
+
+msgid "Change email"
+msgstr "Изменить email"
+
+msgid "Password"
+msgstr "Пароль"
+
+msgid "Create account"
+msgstr "Создать аккаунт"
+
+msgid "Sign in"
+msgstr "Войти"
+
+msgid "Send code to email"
+msgstr "Отправить код на email"
+
+msgid "Sign in with email code instead"
+msgstr "Войти по коду из email"
+
+msgid "Use password instead"
+msgstr "Использовать пароль"
+
+msgid "I already have an account"
+msgstr "У меня уже есть аккаунт"
+
+msgid "Create an account"
+msgstr "Создать аккаунт"
+
+msgid "Kikya Messenger "
+msgstr "Kikya Messenger "
+
+msgid "Light theme"
+msgstr "Светлая тема"
+
+msgid "Dark theme"
+msgstr "Тёмная тема"
+
+msgid "Settings"
+msgstr "Настройки"
+
+msgid "Search people or @username"
+msgstr "Поиск людей или @никнейма"
+
+msgid "No chats yet"
+msgstr "Чатов пока нет"
+
+msgid "Search for people by name above to start a chat"
+msgstr "Найдите человека по имени выше, чтобы начать чат"
+
+msgid "People"
+msgstr "Люди"
+
+msgid " found"
+msgstr " найдено"
+
+msgid "Tap to start chatting"
+msgstr "Нажмите, чтобы начать чат"
+
+msgid "No people found"
+msgstr "Никого не найдено"
+
+msgid "Press Enter to add @"
+msgstr "Нажмите Enter, чтобы добавить @"
+
+msgid " directly"
+msgstr " напрямую"
+
+msgid "Sticker store"
+msgstr "Магазин стикеров"
+
+msgid "Kikya Messenger · v"
+msgstr "Kikya Messenger · v"
+
+msgid "Welcome, @"
+msgstr "Добро пожаловать, @"
+
+msgid "Pick a chat on the left, or find someone new by name."
+msgstr "Выберите чат слева или найдите нового собеседника по имени."
+
+msgid "Find people"
+msgstr "Найти людей"
+
+msgid "Customize"
+msgstr "Оформление"
+
+msgid "Chats"
+msgstr "Чаты"
+
+msgid "Encrypted"
+msgstr "Зашифровано"
+
+msgid "Voice call"
+msgstr "Голосовой звонок"
+
+msgid "Video call"
+msgstr "Видеозвонок"
+
+msgid "Loading photo…"
+msgstr "Загрузка фото…"
+
+msgid "You"
+msgstr "Вы"
+
+msgid "Video note"
+msgstr "Видео-кружок"
+
+msgid "{} is typing"
+msgstr "{} печатает…"
+
+msgid "Emoji"
+msgstr "Эмодзи"
+
+msgid "Tap to add"
+msgstr "Нажмите, чтобы добавить"
+
+msgid "Stickers"
+msgstr "Стикеры"
+
+msgid "Store & packs"
+msgstr "Магазин и паки"
+
+msgid "No stickers yet. Open the store, install a pack or create your own in My packs."
+msgstr "Стикеров пока нет. Откройте магазин, установите пак или создайте свой в «Мои паки»."
+
+msgid "Send photo"
+msgstr "Отправить фото"
+
+msgid "Message…"
+msgstr "Сообщение…"
+
+msgid "Send"
+msgstr "Отправить"
+
+msgid "Close"
+msgstr "Закрыть"
+
+msgid "Profile"
+msgstr "Профиль"
+
+msgid "Avatar color"
+msgstr "Цвет аватарки"
+
+msgid "Display name"
+msgstr "Отображаемое имя"
+
+msgid "Shown to your contacts"
+msgstr "Видят ваши контакты"
+
+msgid "Save profile"
+msgstr "Сохранить профиль"
+
+msgid "Profile updated"
+msgstr "Профиль обновлён"
+
+msgid "Language"
+msgstr "Язык"
+
+msgid "Theme"
+msgstr "Тема"
+
+msgid "Dark"
+msgstr "Тёмная"
+
+msgid "Light"
+msgstr "Светлая"
+
+msgid "Accent color"
+msgstr "Акцентный цвет"
+
+msgid "Chat wallpaper"
+msgstr "Обои чата"
+
+msgid "Violet"
+msgstr "Фиолетовый"
+
+msgid "Sunset"
+msgstr "Закат"
+
+msgid "Ocean"
+msgstr "Океан"
+
+msgid "Forest"
+msgstr "Лес"
+
+msgid "Midnight"
+msgstr "Полночь"
+
+msgid "Graphite"
+msgstr "Графит"
+
+msgid "Chat comfort"
+msgstr "Комфорт чата"
+
+msgid "Text size"
+msgstr "Размер текста"
+
+msgid " px"
+msgstr " px"
+
+msgid "Compact mode"
+msgstr "Компактный режим"
+
+msgid "On"
+msgstr "Вкл."
+
+msgid "Off"
+msgstr "Выкл."
+
+msgid "Updates"
+msgstr "Обновления"
+
+msgid "Android"
+msgstr "Android"
+
+msgid "Desktop"
+msgstr "Компьютер"
+
+msgid "Check"
+msgstr "Проверить"
+
+msgid "Checking for updates…"
+msgstr "Проверка обновлений…"
+
+msgid "Install "
+msgstr "Установить "
+
+msgid "Preparing update…"
+msgstr "Подготовка обновления…"
+
+msgid "Account"
+msgstr "Аккаунт"
+
+msgid "Messages, photos, video notes, stickers and calls are protected and available on every server."
+msgstr "Сообщения, фото, видео-кружки, стикеры и звонки защищены и доступны на любом сервере."
+
+msgid "Sign out"
+msgstr "Выйти"
+
+msgid "Cancel"
+msgstr "Отмена"
+
+msgid "Camera is starting…"
+msgstr "Камера запускается…"
+
+msgid "Recording "
+msgstr "Запись "
+
+msgid "s / 15s"
+msgstr "s / 15s"
+
+msgid "Stop & send"
+msgstr "Стоп и отправить"
+
+msgid "Playing video note"
+msgstr "Воспроизведение видео-кружка"
+
+msgid "Stop"
+msgstr "Стоп"
+
+msgid "Devices & screen sharing"
+msgstr "Устройства и демонстрация экрана"
+
+msgid "Refresh"
+msgstr "Обновить"
+
+msgid "Microphone"
+msgstr "Микрофон"
+
+msgid "Speaker"
+msgstr "Динамик"
+
+msgid "Camera, screen or window to share"
+msgstr "Камера, экран или окно для показа"
+
+msgid "Choose a source to preview it live; the selected microphone, speaker and video source are used in calls."
+msgstr "Выберите источник для живого просмотра; выбранные микрофон, динамик и видео источник используются в звонках."
+
+msgid "Incoming call"
+msgstr "Входящий звонок"
+
+msgid "Decline"
+msgstr "Отклонить"
+
+msgid "Accept"
+msgstr "Принять"
+
+msgid "Devices"
+msgstr "Устройства"
+
+msgid "End"
+msgstr "Завершить"
+
+msgid "Connected"
+msgstr "Соединено"
+
+msgid "Connecting media…"
+msgstr "Подключение медиа…"
+
+msgid "Mic"
+msgstr "Микр."
+
+msgid "Share"
+msgstr "Показ"
+
+msgid "Store"
+msgstr "Магазин"
+
+msgid "My packs"
+msgstr "Мои паки"
+
+msgid " · installed"
+msgstr " · установлен"
+
+msgid "Published"
+msgstr "Опубликовано"
+
+msgid "Draft"
+msgstr "Черновик"
+
+msgid "The store is empty. Create the first pack in My packs!"
+msgstr "Магазин пуст. Создайте первый пак в «Мои паки»!"
+
+msgid "Pack title"
+msgstr "Название пака"
+
+msgid "Description"
+msgstr "Описание"
+
+msgid "Create pack"
+msgstr "Создать пак"
+
+msgid "Pick a pack to see its stickers"
+msgstr "Выберите пак, чтобы увидеть его стикеры"
+
+msgid "by @"
+msgstr "от @"
+
+msgid " · draft"
+msgstr " · черновик"
+
+msgid "No stickers in this pack yet."
+msgstr "В этом паке ещё нет стикеров."
+
+msgid "Add sticker from photo"
+msgstr "Добавить стикер из фото"
+
+msgid "Unpublish pack"
+msgstr "Убрать из магазина"
+
+msgid "Publish to store"
+msgstr "Опубликовать в магазин"
+
+msgid "Delete pack"
+msgstr "Удалить пак"
+
+msgid "Installed — available in the sticker strip in chats."
+msgstr "Установлено — доступно в панели стикеров в чатах."
+
+msgid "Remove pack"
+msgstr "Удалить пак"
+
+msgid "Install to my stickers"
+msgstr "Установить в мои стикеры"
+
+msgid "Sticker images are public: anyone with an image link can view them."
+msgstr "Изображения стикеров публичны: любой с ссылкой может их увидеть."
+
+msgid "Sticker editor"
+msgstr "Редактор стикеров"
+
+msgid "Photo → sticker\\nZoom, remove background,\\nadd outline or a circle"
+msgstr "Фото → стикер\\nМасштаб, удаление фона,\\nобводка или круг"
+
+msgid "Another photo"
+msgstr "Другое фото"
+
+msgid "Choose photo"
+msgstr "Выбрать фото"
+
+msgid "Background removal"
+msgstr "Удаление фона"
+
+msgid "Zoom"
+msgstr "Масштаб"
+
+msgid "White outline"
+msgstr "Белая обводка"
+
+msgid "Circle mask: on"
+msgstr "Круглая маска: вкл."
+
+msgid "Circle mask: off"
+msgstr "Круглая маска: выкл."
+
+msgid "Emoji label (optional)"
+msgstr "Подпись-эмодзи (необязательно)"
+
+msgid "Saved as a 512×512 transparent PNG. Tip: raise background removal when the photo has a plain wall."
+msgstr "Сохраняется как прозрачный PNG 512×512. Совет: увеличьте удаление фона, если фото на однотонной стене."
+
+msgid "Save to pack"
+msgstr "Сохранить в пак"

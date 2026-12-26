@@ -80,10 +80,18 @@ export component Label inherits Text {
 
 export component Avatar inherits Rectangle {
     in property <string> initial;
+    in property <int> style: 0;
     width: 44px;
     height: 44px;
     border-radius: self.width / 2;
-    background: Theme.brand;
+    background: style == 0 ? Theme.brand
+        : style == 1 ? @linear-gradient(135deg, #f59e0b 0%, #ef4444 100%)
+        : style == 2 ? @linear-gradient(135deg, #06b6d4 0%, #3b82f6 100%)
+        : style == 3 ? @linear-gradient(135deg, #10b981 0%, #84cc16 100%)
+        : style == 4 ? @linear-gradient(135deg, #ec4899 0%, #8b5cf6 100%)
+        : style == 5 ? @linear-gradient(135deg, #f472b6 0%, #f43f5e 100%)
+        : style == 6 ? @linear-gradient(135deg, #0ea5e9 0%, #6366f1 100%)
+        : @linear-gradient(135deg, #64748b 0%, #334155 100%);
     border-width: 1px;
     border-color: #ffffff38;
     drop-shadow-blur: 16px;
@@ -207,6 +215,41 @@ export component Field inherits Rectangle {
             input-type: root.secret ? InputType.password : InputType.text;
             accessible-label: root.placeholder;
             accepted => { root.accepted(); }
+        }
+    }
+}
+
+// Multiline message composer: text wraps to the next line. Enter inserts a
+// newline; the send button sends.
+export component MultilineField inherits Rectangle {
+    in property <string> placeholder;
+    in-out property <string> text <=> input.text;
+    callback edited;
+    height: 82px;
+    border-radius: 16px;
+    background: Theme.field;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.primary : Theme.hairline;
+    drop-shadow-blur: input.has-focus ? 16px : 0px;
+    drop-shadow-color: #7c5cff55;
+    animate border-color, drop-shadow-blur, height { duration: 150ms; }
+    Rectangle {
+        x: 12px;
+        y: 7px;
+        width: parent.width - 24px;
+        height: parent.height - 14px;
+        clip: true;
+        if input.text == "": Label { x: 0px; y: 0px; text: root.placeholder; color: Theme.muted; }
+        input := TextInput {
+            width: parent.width;
+            height: parent.height;
+            color: Theme.text;
+            font-size: 14px;
+            single-line: false;
+            wrap: word-wrap;
+            input-type: InputType.text;
+            accessible-label: root.placeholder;
+            edited => { root.edited(); }
         }
     }
 }

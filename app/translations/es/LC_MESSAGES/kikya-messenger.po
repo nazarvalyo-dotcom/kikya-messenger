@@ -1,0 +1,451 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: es\n"
+
+msgid "Kikya Messenger"
+msgstr "Kikya Messenger"
+
+msgid "Fast, private chats with the people you choose"
+msgstr "Chats rápidos y privados con las personas que elijas"
+
+msgid "Connect your Supabase project"
+msgstr "Conecta tu proyecto de Supabase"
+
+msgid "Project URL"
+msgstr "URL del proyecto"
+
+msgid "Publishable key"
+msgstr "Clave publicable"
+
+msgid "Connect"
+msgstr "Conectar"
+
+msgid "Create your account"
+msgstr "Crea tu cuenta"
+
+msgid "Welcome back"
+msgstr "Bienvenido de nuevo"
+
+msgid "Username (a-z, 0-9, _)"
+msgstr "Usuario (a-z, 0-9, _)"
+
+msgid "Email"
+msgstr "Correo"
+
+msgid "We sent a sign-in code to "
+msgstr "Enviamos un código de acceso a "
+
+msgid "Code from the email"
+msgstr "Código del correo"
+
+msgid "Please wait…"
+msgstr "Espera…"
+
+msgid "Verify code"
+msgstr "Verificar código"
+
+msgid "Resend code"
+msgstr "Reenviar código"
+
+msgid "Change email"
+msgstr "Cambiar correo"
+
+msgid "Password"
+msgstr "Contraseña"
+
+msgid "Create account"
+msgstr "Crear cuenta"
+
+msgid "Sign in"
+msgstr "Iniciar sesión"
+
+msgid "Send code to email"
+msgstr "Enviar código al correo"
+
+msgid "Sign in with email code instead"
+msgstr "Entrar con código de correo"
+
+msgid "Use password instead"
+msgstr "Usar contraseña"
+
+msgid "I already have an account"
+msgstr "Ya tengo una cuenta"
+
+msgid "Create an account"
+msgstr "Crear una cuenta"
+
+msgid "Kikya Messenger "
+msgstr "Kikya Messenger "
+
+msgid "Light theme"
+msgstr "Tema claro"
+
+msgid "Dark theme"
+msgstr "Tema oscuro"
+
+msgid "Settings"
+msgstr "Ajustes"
+
+msgid "Search people or @username"
+msgstr "Buscar personas o @usuario"
+
+msgid "No chats yet"
+msgstr "Aún no hay chats"
+
+msgid "Search for people by name above to start a chat"
+msgstr "Busca a alguien arriba para iniciar un chat"
+
+msgid "People"
+msgstr "Personas"
+
+msgid " found"
+msgstr " encontrados"
+
+msgid "Tap to start chatting"
+msgstr "Toca para iniciar un chat"
+
+msgid "No people found"
+msgstr "No se encontraron personas"
+
+msgid "Press Enter to add @"
+msgstr "Pulsa Enter para añadir @"
+
+msgid " directly"
+msgstr " directamente"
+
+msgid "Sticker store"
+msgstr "Tienda de stickers"
+
+msgid "Kikya Messenger · v"
+msgstr "Kikya Messenger · v"
+
+msgid "Welcome, @"
+msgstr "Bienvenido, @"
+
+msgid "Pick a chat on the left, or find someone new by name."
+msgstr "Elige un chat a la izquierda o busca a alguien nuevo por nombre."
+
+msgid "Find people"
+msgstr "Buscar personas"
+
+msgid "Customize"
+msgstr "Personalizar"
+
+msgid "Chats"
+msgstr "Chats"
+
+msgid "Encrypted"
+msgstr "Cifrado"
+
+msgid "Voice call"
+msgstr "Llamada de voz"
+
+msgid "Video call"
+msgstr "Videollamada"
+
+msgid "Loading photo…"
+msgstr "Cargando foto…"
+
+msgid "You"
+msgstr "Tú"
+
+msgid "Video note"
+msgstr "Nota de vídeo"
+
+msgid "{} is typing"
+msgstr "{} está escribiendo…"
+
+msgid "Emoji"
+msgstr "Emoji"
+
+msgid "Tap to add"
+msgstr "Toca para añadir"
+
+msgid "Stickers"
+msgstr "Stickers"
+
+msgid "Store & packs"
+msgstr "Tienda y packs"
+
+msgid "No stickers yet. Open the store, install a pack or create your own in My packs."
+msgstr "Aún no hay stickers. Abre la tienda, instala un pack o crea el tuyo en Mis packs."
+
+msgid "Send photo"
+msgstr "Enviar foto"
+
+msgid "Message…"
+msgstr "Mensaje…"
+
+msgid "Send"
+msgstr "Enviar"
+
+msgid "Close"
+msgstr "Cerrar"
+
+msgid "Profile"
+msgstr "Perfil"
+
+msgid "Avatar color"
+msgstr "Color del avatar"
+
+msgid "Display name"
+msgstr "Nombre visible"
+
+msgid "Shown to your contacts"
+msgstr "Visible para tus contactos"
+
+msgid "Save profile"
+msgstr "Guardar perfil"
+
+msgid "Profile updated"
+msgstr "Perfil actualizado"
+
+msgid "Language"
+msgstr "Idioma"
+
+msgid "Theme"
+msgstr "Tema"
+
+msgid "Dark"
+msgstr "Oscuro"
+
+msgid "Light"
+msgstr "Claro"
+
+msgid "Accent color"
+msgstr "Color de acento"
+
+msgid "Chat wallpaper"
+msgstr "Fondo del chat"
+
+msgid "Violet"
+msgstr "Violeta"
+
+msgid "Sunset"
+msgstr "Atardecer"
+
+msgid "Ocean"
+msgstr "Océano"
+
+msgid "Forest"
+msgstr "Bosque"
+
+msgid "Midnight"
+msgstr "Medianoche"
+
+msgid "Graphite"
+msgstr "Grafito"
+
+msgid "Chat comfort"
+msgstr "Comodidad del chat"
+
+msgid "Text size"
+msgstr "Tamaño del texto"
+
+msgid " px"
+msgstr " px"
+
+msgid "Compact mode"
+msgstr "Modo compacto"
+
+msgid "On"
+msgstr "Sí"
+
+msgid "Off"
+msgstr "No"
+
+msgid "Updates"
+msgstr "Actualizaciones"
+
+msgid "Android"
+msgstr "Android"
+
+msgid "Desktop"
+msgstr "Escritorio"
+
+msgid "Check"
+msgstr "Comprobar"
+
+msgid "Checking for updates…"
+msgstr "Buscando actualizaciones…"
+
+msgid "Install "
+msgstr "Instalar "
+
+msgid "Preparing update…"
+msgstr "Preparando actualización…"
+
+msgid "Account"
+msgstr "Cuenta"
+
+msgid "Messages, photos, video notes, stickers and calls are protected and available on every server."
+msgstr "Mensajes, fotos, notas de vídeo, stickers y llamadas están protegidos y disponibles en cualquier servidor."
+
+msgid "Sign out"
+msgstr "Cerrar sesión"
+
+msgid "Cancel"
+msgstr "Cancelar"
+
+msgid "Camera is starting…"
+msgstr "La cámara se está iniciando…"
+
+msgid "Recording "
+msgstr "Grabando "
+
+msgid "s / 15s"
+msgstr "s / 15s"
+
+msgid "Stop & send"
+msgstr "Detener y enviar"
+
+msgid "Playing video note"
+msgstr "Reproduciendo nota de vídeo"
+
+msgid "Stop"
+msgstr "Detener"
+
+msgid "Devices & screen sharing"
+msgstr "Dispositivos y compartir pantalla"
+
+msgid "Refresh"
+msgstr "Actualizar"
+
+msgid "Microphone"
+msgstr "Micrófono"
+
+msgid "Speaker"
+msgstr "Altavoz"
+
+msgid "Camera, screen or window to share"
+msgstr "Cámara, pantalla o ventana para compartir"
+
+msgid "Choose a source to preview it live; the selected microphone, speaker and video source are used in calls."
+msgstr "Elige una fuente para ver la vista previa; el micrófono, altavoz y vídeo seleccionados se usan en las llamadas."
+
+msgid "Incoming call"
+msgstr "Llamada entrante"
+
+msgid "Decline"
+msgstr "Rechazar"
+
+msgid "Accept"
+msgstr "Aceptar"
+
+msgid "Devices"
+msgstr "Dispositivos"
+
+msgid "End"
+msgstr "Finalizar"
+
+msgid "Connected"
+msgstr "Conectado"
+
+msgid "Connecting media…"
+msgstr "Conectando medios…"
+
+msgid "Mic"
+msgstr "Micróf."
+
+msgid "Share"
+msgstr "Compartir"
+
+msgid "Store"
+msgstr "Tienda"
+
+msgid "My packs"
+msgstr "Mis packs"
+
+msgid " · installed"
+msgstr " · instalado"
+
+msgid "Published"
+msgstr "Publicado"
+
+msgid "Draft"
+msgstr "Borrador"
+
+msgid "The store is empty. Create the first pack in My packs!"
+msgstr "La tienda está vacía. ¡Crea el primer pack en Mis packs!"
+
+msgid "Pack title"
+msgstr "Título del pack"
+
+msgid "Description"
+msgstr "Descripción"
+
+msgid "Create pack"
+msgstr "Crear pack"
+
+msgid "Pick a pack to see its stickers"
+msgstr "Elige un pack para ver sus stickers"
+
+msgid "by @"
+msgstr "de @"
+
+msgid " · draft"
+msgstr " · borrador"
+
+msgid "No stickers in this pack yet."
+msgstr "Aún no hay stickers en este pack."
+
+msgid "Add sticker from photo"
+msgstr "Añadir sticker desde foto"
+
+msgid "Unpublish pack"
+msgstr "Quitar de la tienda"
+
+msgid "Publish to store"
+msgstr "Publicar en la tienda"
+
+msgid "Delete pack"
+msgstr "Eliminar pack"
+
+msgid "Installed — available in the sticker strip in chats."
+msgstr "Instalado — disponible en la barra de stickers de los chats."
+
+msgid "Remove pack"
+msgstr "Quitar pack"
+
+msgid "Install to my stickers"
+msgstr "Instalar en mis stickers"
+
+msgid "Sticker images are public: anyone with an image link can view them."
+msgstr "Las imágenes de stickers son públicas: cualquiera con el enlace puede verlas."
+
+msgid "Sticker editor"
+msgstr "Editor de stickers"
+
+msgid "Photo → sticker\\nZoom, remove background,\\nadd outline or a circle"
+msgstr "Foto → sticker\\nZoom, quitar fondo,\\nañadir contorno o círculo"
+
+msgid "Another photo"
+msgstr "Otra foto"
+
+msgid "Choose photo"
+msgstr "Elegir foto"
+
+msgid "Background removal"
+msgstr "Quitar fondo"
+
+msgid "Zoom"
+msgstr "Zoom"
+
+msgid "White outline"
+msgstr "Contorno blanco"
+
+msgid "Circle mask: on"
+msgstr "Máscara circular: sí"
+
+msgid "Circle mask: off"
+msgstr "Máscara circular: no"
+
+msgid "Emoji label (optional)"
+msgstr "Etiqueta emoji (opcional)"
+
+msgid "Saved as a 512×512 transparent PNG. Tip: raise background removal when the photo has a plain wall."
+msgstr "Se guarda como PNG transparente de 512×512. Consejo: sube el quitar fondo si la foto tiene una pared lisa."
+
+msgid "Save to pack"
+msgstr "Guardar en el pack"
